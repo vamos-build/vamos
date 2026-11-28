@@ -22,7 +22,7 @@ const cgroupRoot = "/sys/fs/cgroup/vamos"
 type containment struct {
 	root string // the cgroup that attempts' cgroups are made in
 	// noMemory is why attempts' cgroups can't count their peak memory, if they can't: the memory controller couldn't
-	// be enabled for them.
+	// be enabled for them. A kernel without memory.peak, before Linux 5.19, leaves it nil but counts no peak either.
 	noMemory error
 }
 
@@ -50,8 +50,8 @@ func newContainment(root string) (*containment, error) {
 	if err := os.Remove(probe); err != nil {
 		return nil, fmt.Errorf("attempts can't be contained: removing a cgroup in %s: %w", root, err)
 	}
-	// Attempts' cgroups count their peak memory only if the memory controller reaches them; without it, their reports
-	// leave the peak out.
+	// Attempts' cgroups count their peak memory only if the memory controller reaches them and the kernel has
+	// memory.peak; without either, their reports leave the peak out.
 	c := &containment{root: root}
 	c.noMemory = delegateMemory(filepath.Dir(root), root, os.Getpid()) // the worker contains attempts all the same
 	return c, nil

@@ -661,18 +661,26 @@ func TestRequestPlatformMatchesGraph(t *testing.T) {
 }
 
 // TestWorkerRegistration checks that a worker of another action version, or without capacity, is refused,
-// and that an unregistered worker's poll says so.
+// that an unregistered worker's poll says so, and that a worker of another release but the same action version
+// is accepted.
 func TestWorkerRegistration(t *testing.T) {
-	f := newFixture(t, Config{})
+	f := newFixture(t, Config{Version: "v1.2.3"})
 	client, err := remote.NewWorkerClient(f.url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 	ctx := t.Context()
-	if _, err := client.Register(ctx, remote.WorkerInfo{Platform: amd64, ActionVersion: sched.ActionVersion + 1,
-		Capacity: 1}); err == nil || !strings.Contains(err.Error(), "action version") {
-		t.Errorf("registering another action version = %v, want it refused", err)
+	for version, as := range map[string]string{"v9.9.9": "vamos v9.9.9", "": "an unknown release of vamos"} {
+		_, err = client.Register(ctx, remote.WorkerInfo{Platform: amd64, Version: version,
+			ActionVersion: sched.ActionVersion + 1, Capacity: 1})
+		want := fmt.Sprintf("the worker runs action version %d, as %s, "+
+			"but this coordinator runs action version %d, as vamos v1.2.3; ",
+			sched.ActionVersion+1, as, sched.ActionVersion)
+		if err == nil || !strings.Contains(err.Error(), want) ||
+			!strings.Contains(err.Error(), "the coordinator's action version") {
+			t.Errorf("registering another action version as %q = %v, want it refused, saying %q", version, err, want)
+		}
 	}
 	_, err = client.Register(ctx, remote.WorkerInfo{Platform: amd64, ActionVersion: sched.ActionVersion})
 	if err == nil || !strings.Contains(err.Error(), "capacity") {
@@ -692,6 +700,19 @@ func TestWorkerRegistration(t *testing.T) {
 	caps, _ = f.c.Capabilities(ctx)
 	if len(caps.Platforms) != 1 || platforms.Format(caps.Platforms[0]) != "linux/arm64" {
 		t.Errorf("capabilities with an arm64 worker = %v, want linux/arm64 offered", caps.Platforms)
+	}
+	if _, err := client.Register(ctx, remote.WorkerInfo{Platform: amd64, Version: "v9.9.9",
+		ActionVersion: sched.ActionVersion, Capacity: 1}); err != nil {
+		t.Errorf("registering another release of the same action version = %v, want it accepted", err)
+	}
+	caps, err = f.c.Capabilities(ctx)
+	var offered []string
+	for _, p := range caps.Platforms {
+		offered = append(offered, platforms.Format(p))
+	}
+	slices.Sort(offered)
+	if err != nil || !slices.Equal(offered, []string{"linux/amd64", "linux/arm64"}) {
+		t.Errorf("capabilities with that worker too = %v, %v; want linux/amd64 and linux/arm64 offered", offered, err)
 	}
 }
 

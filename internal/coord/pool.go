@@ -200,11 +200,21 @@ func (p *pool) wake() {
 	p.changed = make(chan struct{})
 }
 
+// releaseName names a release of Vamos by its version, which is empty when the build couldn't tell it.
+func releaseName(version string) string {
+	if version == "" {
+		return "an unknown release of vamos"
+	}
+	return "vamos " + version
+}
+
 // Register adds a worker, refusing one whose keys would mean something else than the coordinator's.
 func (p *pool) Register(_ context.Context, info remote.WorkerInfo) (remote.Registration, error) {
 	if info.ActionVersion != sched.ActionVersion {
-		return remote.Registration{}, fmt.Errorf("the worker runs action version %d, but this coordinator runs %d; "+
-			"both must run the same version of vamos", info.ActionVersion, sched.ActionVersion)
+		return remote.Registration{}, fmt.Errorf("the worker runs action version %d, as %s, "+
+			"but this coordinator runs action version %d, as %s; "+
+			"a worker must run a release of vamos with the coordinator's action version",
+			info.ActionVersion, releaseName(info.Version), sched.ActionVersion, releaseName(p.cfg.Version))
 	}
 	if info.Capacity <= 0 {
 		return remote.Registration{}, errors.New("the worker offers no capacity")

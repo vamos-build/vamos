@@ -16,11 +16,34 @@ Each target attempt runs inside an isolated cgroup and chroot environment.
 | `--capacity <n>` | Maximum concurrent target attempts to execute | `1` |
 
 Each attempt reports what its processes used, read from its cgroup as it ends: its CPU time, and its peak memory
-where the memory controller is delegated to the worker's cgroup. The coordinator records both on the attempt's trace
-and in its metrics.
+where the memory controller is delegated to the worker's cgroup
+and the kernel has `memory.peak`, as Linux 5.19 and later do.
+The coordinator records both on the attempt's trace and in its metrics.
+The peak memory is the cgroup's `memory.peak`, the most memory ever charged to the attempt's cgroup.
+That counts what its processes allocated, the files they wrote to tmpfs such as `/dev/shm`,
+the kernel's own memory for them, and the page cache charged to the cgroup,
+mostly the pages of files the attempt wrote or first read.
+The kernel reclaims the page cache of files on disk when memory is short,
+so an attempt that installs packages or writes large files to disk can report several times the memory it needs.
+Files on tmpfs hold memory, or swap, while they exist.
 A worker whose cgroup holds processes, as a container's first process does in a cgroup namespace of its own,
 moves them to a cgroup beneath it, `init`, so that it can pass the memory controller on to attempts' cgroups.
 If it can't, the worker logs why when it starts and runs without counting peak memory.
+
+## Compatibility
+
+When a worker registers, as it does again after its coordinator restarts,
+the coordinator checks that the worker's action version is its own, whichever release of Vamos the worker runs,
+and refuses it otherwise, naming both action versions and both releases.
+The action version changes when what a cache key covers or how a target is built changes,
+so a worker that passes builds what the coordinator expects; a release that changes nothing of that keeps it.
+During a rolling upgrade, workers of the earlier release therefore pass the check of an upgraded coordinator
+and keep taking the work they can do if the action version is unchanged,
+and are refused, until they are replaced, if it changed.
+A worker that passes may still lack something a later release added.
+A publication's uploads and taggings go only to a worker that says it makes them,
+and wait while no such worker is registered.
+Run the coordinator and its workers on the same release once the upgrade is done.
 
 ## Telemetry
 
