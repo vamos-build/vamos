@@ -122,14 +122,14 @@
 
 ## 3. Root `BUILD`: drop the shell digest
 
-- [ ] 3.1 Replace `go()` in `BUILD` with `build_env(GOCACHE = ..., GOLANGCI_LINT_CACHE = ...)` and plain `run()`,
+- [x] 3.1 Replace `go()` in `BUILD` with `build_env(GOCACHE = ..., GOLANGCI_LINT_CACHE = ...)` and plain `run()`,
   mounting `go-build` with `environment = "golang"` in `build` and `environment = "check-tools"` in `lint`,
   `vulnerabilities` and `test`, and rewrite the comments above it, on the `go-build` `tool_cache` and on
   `markdown-tools`, that describe the shell digest. Verify, from a fresh store or counting only directories created
   during the check, that `vamos build lint` succeeds and fills one cache directory under `tool-caches/`; that after
   changing one Go source file, `lint` runs again in that same directory, whose `go` and `golangci-lint` subdirectories
   still hold the first run's entries; and that `vamos build release` succeeds, as `.agents/kb/self-build.md` describes.
-- [ ] 3.2 Update `.agents/kb/self-build.md`: the cache is now kept apart by the `check-tools` image ID, and the caveat
+- [x] 3.2 Update `.agents/kb/self-build.md`: the cache is now kept apart by the `check-tools` image ID, and the caveat
   about package files changed in place is gone. Verify with the documentation checks and `markdownlint-cli2`.
 
 ## Workflow follow-up
