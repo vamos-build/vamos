@@ -16,7 +16,7 @@ RUN apt-get update \
       netavark \
  && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL -o /tmp/vamos-install.sh https://github.com/vamos-build/vamos/releases/download/v0.1.0/install.sh \
+RUN curl -fsSL -o /tmp/vamos-install.sh https://github.com/vamos-build/vamos/releases/download/v0.1.7/install.sh \
  && sh /tmp/vamos-install.sh \
  && rm /tmp/vamos-install.sh
 

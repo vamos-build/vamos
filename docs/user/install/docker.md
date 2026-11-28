@@ -13,8 +13,8 @@ docker build -t vamos .
 Or, without a checkout, use the [published image](https://github.com/vamos-build/vamos/pkgs/container/vamos):
 
 ```sh
-docker pull ghcr.io/vamos-build/vamos:0.1.0
-docker tag ghcr.io/vamos-build/vamos:0.1.0 vamos
+docker pull ghcr.io/vamos-build/vamos:0.1.7
+docker tag ghcr.io/vamos-build/vamos:0.1.7 vamos
 ```
 
 On the Docker host, define this shell function:
