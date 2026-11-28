@@ -906,6 +906,7 @@ func (inv *invocation) newCoordinator() (*coordinatorStores, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--cache-dir %s: %w", inv.opts.cacheDir, err)
 	}
+	directory.SetWarn(inv.warn) // such as an earlier cache epoch it can't remove
 	// Telemetry is set up once the coordinator's instance, from which every exported ID and its resource's name
 	// derive, is read from its state, and before the jobs it resumes start.
 	var tel *telemetry.Telemetry

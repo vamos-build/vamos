@@ -1,15 +1,18 @@
 package coord
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/vamos-build/vamos/internal/api"
+	"github.com/vamos-build/vamos/internal/cache"
 	"github.com/vamos-build/vamos/internal/remote"
 	"github.com/vamos-build/vamos/internal/sched"
 	"github.com/vamos-build/vamos/internal/tracing"
@@ -26,6 +29,12 @@ type pool struct {
 	instance   string
 	now        func() time.Time       // the clock, which tests replace
 	generation func() (uint64, error) // the cache generation, which a prune advances
+	// cacheEpoch, if set, returns the cache generation together with its cache epoch, as cache.RecordStore's
+	// CacheEpoch does, but for the coordinator's generation; nil gives every attempt the generation alone.
+	cacheEpoch func(ctx context.Context) (uint64, string, error)
+	// encoded, if set, runs once the body of at's assignment, for the poll of ctx, is encoded, outside p.mu, before
+	// it is returned; tests set it.
+	encoded func(ctx context.Context, at *attempt)
 
 	mu       sync.Mutex
 	workers  map[string]*worker
@@ -45,6 +54,9 @@ type pool struct {
 	// withdrawn holds the IDs of the attempts withdrawn, the most recent, the pool's own, so that a heartbeat of one,
 	// counted as it was withdrawn, isn't counted again as stale once it has settled.
 	withdrawn *boundedSet
+	// noEpochWarned is one more than the last generation whose missing cache epoch was reported, so that each is
+	// reported once.
+	noEpochWarned uint64
 }
 
 // worker is a registered worker.
@@ -80,7 +92,21 @@ type attempt struct {
 	// generation is the cache generation the attempt started in; a report from an earlier one than the current is
 	// refused, since what it published may name what a prune removed.
 	generation uint64
+	// cacheEpoch is the cache epoch of generation, which names the tool caches that workers keep for it; "" if the
+	// coordinator couldn't read it, so that the attempt's caches are empty.
+	cacheEpoch string
 	number     int // which try of its work it is, from 1
+	// delivering says the attempt's assignment is being encoded for its worker, outside p.mu: its lease is not
+	// expired meanwhile, since its worker can't yet renew it, and NextAssignment settles it once the encode ends,
+	// starting its lease again as it is sent.
+	delivering bool
+	// undelivered says the attempt ended before its assignment was sent, as one too large to send: its try ran on no
+	// worker, so its outcome is "undelivered", as is that of one ended while delivering, which the try's metrics leave
+	// out.
+	undelivered bool
+	// queued is the attempt's trace as it waits for a worker, which its try's span starts under, and which it
+	// waits under again if its assignment was never delivered.
+	queued context.Context
 }
 
 // ended reports whether at has ended.
@@ -110,9 +136,11 @@ func (at *attempt) kind() string {
 	return ""
 }
 
-// tryOutcome returns how the try ended, as its span says: succeeded, failed, lost or killed.
+// tryOutcome returns how the try ended, as its span says: undelivered, succeeded, failed, lost or killed.
 func (at *attempt) tryOutcome(report *remote.AttemptReport, err error) string {
 	switch {
+	case at.undelivered || at.delivering:
+		return "undelivered" // ended before it was sent: as too large, killed or by the pool's closing
 	case at.lost:
 		return "lost"
 	case at.killed, errors.Is(err, errPoolClosed), errors.Is(err, context.Canceled):
@@ -201,7 +229,9 @@ func (p *pool) wake() {
 }
 
 // Register adds a worker, refusing one whose keys would mean something else than the coordinator's.
-func (p *pool) Register(_ context.Context, info remote.WorkerInfo) (remote.Registration, error) {
+// The registration carries the current cache epoch, read before p.mu is taken, so that a slow disk holds up no other
+// worker, and left out if it can't be read, which never fails a registration.
+func (p *pool) Register(ctx context.Context, info remote.WorkerInfo) (remote.Registration, error) {
 	if info.ActionVersion != sched.ActionVersion {
 		return remote.Registration{}, fmt.Errorf("the worker runs action version %d, but this coordinator runs %d; "+
 			"both must run the same version of vamos", info.ActionVersion, sched.ActionVersion)
@@ -212,10 +242,16 @@ func (p *pool) Register(_ context.Context, info remote.WorkerInfo) (remote.Regis
 	if info.Platform.OS == "" || info.Platform.Architecture == "" {
 		return remote.Registration{}, errors.New("the worker names no platform")
 	}
+	_, epoch, _ := p.readCacheEpoch(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return remote.Registration{}, errPoolClosed
+	}
+	// A registration that ended while the epoch was read adds no worker, which would never learn its ID, nor offers
+	// its platform to builds; one whose answer is lost later is forgotten as any silent worker is.
+	if err := ctx.Err(); err != nil {
+		return remote.Registration{}, err
 	}
 	w := &worker{id: newID(), info: info, lastSeen: p.now()}
 	w.info.Platform = platforms.Normalize(info.Platform)
@@ -232,7 +268,36 @@ func (p *pool) Register(_ context.Context, info remote.WorkerInfo) (remote.Regis
 		Heartbeat:       p.cfg.Heartbeat,
 		CacheRepository: p.cfg.CacheRepository,
 		PullThrough:     p.cfg.PullThrough,
+		CacheEpoch:      epoch,
 	}, nil
+}
+
+// readCacheEpoch returns the cache generation and its epoch: an unreadable generation as its error, and "" for an
+// epoch the store can't find or make, which it reports once per generation.
+func (p *pool) readCacheEpoch(ctx context.Context) (uint64, string, error) {
+	if p.cacheEpoch == nil {
+		generation, err := p.generation()
+		return generation, "", err
+	}
+	generation, epoch, err := p.cacheEpoch(ctx)
+	if errors.Is(err, cache.ErrNoCacheEpoch) {
+		p.mu.Lock()
+		// A registration that read an earlier generation, and reports after a later one, warns of nothing again.
+		warn := generation+1 > p.noEpochWarned
+		if warn {
+			p.noEpochWarned = generation + 1
+		}
+		p.mu.Unlock()
+		if warn {
+			p.cfg.Warn(fmt.Errorf("workers keep no tool caches while the build cache's epoch can't be had, "+
+				"which is reported once for each prune: %w", err))
+		}
+		return generation, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return generation, epoch, nil
 }
 
 // offers reports whether a registered worker runs platform.
@@ -302,12 +367,15 @@ func (p *pool) attempt(ctx context.Context, req *sched.Request, push *remote.Pus
 		if req != nil && req.Emulated && !sched.Permitted(ctx) {
 			return nil, sched.ErrEmulationNeeded // the builds that permitted emulation have left
 		}
-		generation, err := p.generation()
+		generation, epoch, err := p.readCacheEpoch(ctx)
 		if err != nil {
+			if ctx.Err() != nil { // a cancelled job, not a cache that can't be read
+				return nil, ctx.Err()
+			}
 			return nil, fmt.Errorf("reading the build cache's generation: %w", err)
 		}
 		at := &attempt{id: newID(), build: build, req: req, push: push, out: out, trace: ctx, done: make(chan struct{}),
-			generation: generation, number: try + 1}
+			generation: generation, cacheEpoch: epoch, number: try + 1}
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
@@ -472,7 +540,7 @@ func (p *pool) withdraw(at *attempt, reason string) {
 	// The try ends now, killed, rather than once its worker hears of it, since the job that wanted it returns at once,
 	// and its trace with it.
 	if at.try != nil {
-		at.try.Set("outcome", "killed")
+		at.try.Set("outcome", at.tryOutcome(nil, context.Canceled))
 		at.try.EndWith(context.Canceled)
 	}
 	for i, pending := range p.pending {
@@ -508,11 +576,19 @@ func (p *pool) end(at *attempt, report *remote.AttemptReport, err error) {
 	p.wake()
 }
 
-// NextAssignment waits for an attempt that the worker id can run, until ctx ends, and assigns it.
+// NextAssignment waits for an attempt that the worker id can run, until ctx ends, assigns it, and returns its
+// assignment's body, encoded as JSON, ending with a newline.
 // Among the pending attempts it can run, the one whose build has the fewest attempts running comes first,
 // so that concurrent builds share the workers, and the oldest among those.
-func (p *pool) NextAssignment(ctx context.Context, id string) (*remote.Assignment, error) {
+// The body is encoded outside p.mu, so that a large one holds up no other worker's poll or heartbeat, while the
+// attempt is the worker's but its lease can't expire; the lease starts as the body is sent. One too large for a
+// worker to decode fails its attempt, and the worker waits for the next.
+func (p *pool) NextAssignment(ctx context.Context, id string) ([]byte, error) {
 	for {
+		// A poll that ended takes no work, which would wait for its lease with no worker to run it.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p.mu.Lock()
 		w, ok := p.workers[id]
 		if !ok {
@@ -527,6 +603,8 @@ func (p *pool) NextAssignment(ctx context.Context, id string) (*remote.Assignmen
 				at.lease = at.assigned.Add(p.cfg.Lease)
 				w.running++
 				at.wait.End()
+				at.queued = at.trace
+				at.delivering = true
 				at.trace, at.try = tracing.Start(at.trace, "try", tracing.Role, tracing.RoleTry, "try", at.number,
 					"platform", at.tryPlatform(w), "kind", at.kind())
 				// Always traced, since an attempt always records its spans, which the worker sends.
@@ -534,10 +612,46 @@ func (p *pool) NextAssignment(ctx context.Context, id string) (*remote.Assignmen
 				if trace == nil {
 					trace = &tracing.CallContext{}
 				}
-				a := &remote.Assignment{Attempt: at.id, Request: at.req, Push: at.push, Lease: p.cfg.Lease,
-					Trace: trace}
+				a := remote.Assignment{Attempt: at.id, Request: at.req, Push: at.push, Lease: p.cfg.Lease,
+					Trace: trace, CacheEpoch: at.cacheEpoch}
 				p.mu.Unlock()
-				return a, nil
+				body, err := encodeAssignment(a)
+				if p.encoded != nil {
+					p.encoded(ctx, at)
+				}
+				p.mu.Lock()
+				at.delivering = false
+				w.lastSeen = p.now() // its poll was here, however long the encode took
+				switch {
+				case at.ended(): // the pool closed while it was encoded
+				case at.killed, at.queued.Err() != nil:
+					// No build wants it any more, though the job's wait may not have said so yet, and no worker has
+					// it to be told so; counted as taken back, as the wait would have.
+					if !at.killed && !p.shuttingDown {
+						p.metrics.kill(killWithdrawn)
+					}
+					at.undelivered = true
+					p.end(at, nil, context.Canceled)
+				case !sched.Demanded(at.queued) || (at.req != nil && at.req.Emulated && !sched.Permitted(at.queued)):
+					// The builds that wanted it, or that permitted its emulation, left while it was encoded: it waits
+					// again, unsent, for the job's wait to take it back, as it does any work still queued.
+					p.requeue(at, w)
+				case err != nil: // too large for any worker: it fails for good, rather than be tried again
+					at.undelivered = true
+					p.end(at, nil, err)
+				case ctx.Err() != nil: // the poll ended, so its body would reach no one: another worker takes it
+					p.requeue(at, w)
+					p.mu.Unlock()
+					return nil, ctx.Err()
+				default:
+					// Its run and its lease start as it is sent, since no worker could renew it while it was encoded.
+					at.assigned = p.now()
+					at.lease = at.assigned.Add(p.cfg.Lease)
+					p.mu.Unlock()
+					return body, nil
+				}
+				p.mu.Unlock()
+				continue
 			}
 		}
 		changed := p.changed
@@ -555,6 +669,57 @@ func (p *pool) NextAssignment(ctx context.Context, id string) (*remote.Assignmen
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// encodeAssignment returns a's body as a worker reads it: its JSON and a newline, at most remote.MaxJSONBody bytes.
+// One that would be larger is sent without its request's cache environments, which leaves the attempt's caches
+// empty, and then without its cache epoch too, from a copy, never changing the request that the scheduler and
+// retries share, so that an assignment that fits for a worker from before cache epochs is never refused for them;
+// one too large even then is an error, since no worker can decode it.
+func encodeAssignment(a remote.Assignment) ([]byte, error) {
+	var buf bytes.Buffer
+	encode := func() (bool, error) {
+		buf.Reset()
+		if err := json.NewEncoder(&buf).Encode(a); err != nil {
+			return false, fmt.Errorf("encoding the attempt's assignment: %w", err)
+		}
+		return buf.Len() <= remote.MaxJSONBody, nil
+	}
+	fits, err := encode()
+	if err != nil || fits {
+		return buf.Bytes(), err
+	}
+	if a.Request != nil && a.Request.CacheEnvironments != nil {
+		req := *a.Request
+		req.CacheEnvironments = nil
+		a.Request = &req
+		if fits, err = encode(); err != nil || fits {
+			return buf.Bytes(), err
+		}
+	}
+	if a.CacheEpoch != "" {
+		a.CacheEpoch = ""
+		if fits, err = encode(); err != nil || fits {
+			return buf.Bytes(), err
+		}
+	}
+	return nil, fmt.Errorf("the attempt's assignment holds %d bytes, more than the %d a worker reads", buf.Len(),
+		remote.MaxJSONBody)
+}
+
+// requeue takes at back from its worker w, which was never given it, and puts it first in the queue, waiting for a
+// worker again; p.mu must be held. Its try's span ends as undelivered, which the try's metrics leave out, and the next
+// try's span, under the same number, starts when a worker takes it.
+func (p *pool) requeue(at *attempt, w *worker) {
+	w.running--
+	at.worker = nil
+	at.assigned, at.lease = time.Time{}, time.Time{}
+	at.try.Set("outcome", "undelivered")
+	at.try.End()
+	at.trace, at.try = at.queued, nil
+	_, at.wait = tracing.Start(at.trace, "wait for a worker", tracing.Role, tracing.RoleWait)
+	p.pending = append([]*attempt{at}, p.pending...)
+	p.wake()
 }
 
 // pick returns the pending attempt for w to run, taking it off the queue, or nil; p.mu must be held.
@@ -633,7 +798,7 @@ func (p *pool) serves(platform string) bool {
 // or report can't renew or end an attempt the worker has been told, by its fence, to have stopped.
 func (p *pool) live(id string) (*attempt, error) {
 	at, ok := p.attempts[id]
-	if !ok || at.worker == nil || at.lost {
+	if !ok || at.worker == nil || at.lost || at.delivering {
 		return nil, remote.ErrStaleAttempt
 	}
 	if p.now().After(at.lease) {
@@ -774,7 +939,7 @@ func (p *pool) expire() {
 	defer p.mu.Unlock()
 	now := p.now()
 	for _, at := range p.attempts {
-		if at.worker != nil && now.After(at.lease) {
+		if at.worker != nil && !at.delivering && now.After(at.lease) {
 			p.lose(at)
 		}
 	}

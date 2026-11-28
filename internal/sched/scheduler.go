@@ -73,9 +73,9 @@ type Request struct {
 	// the workspace's cache apart for: the image ID, as hex, of the node the mount names, or of the action's base,
 	// or on Scratch, "scratch/" and the platform the steps run for, normalized, a layer's image platform or a task's
 	// run platform. Like Workspace, it is no part of the key, so a job that joins an attempt, or reuses its result,
-	// gets the caches that the attempt's own job chose. It is never encoded, since only a Runner in the job's
-	// process keeps a workspace's caches, and every other gives each cache empty.
-	CacheEnvironments map[string]string `json:"-"`
+	// gets the caches that the attempt's own job chose. It is encoded, so that it reaches a worker that keeps
+	// caches as it does a Runner in the job's process.
+	CacheEnvironments map[string]string `json:"cache_environments,omitempty"`
 }
 
 // ImagePlatform returns the platform of the image the action's run() steps run in: Platform, or for an action on

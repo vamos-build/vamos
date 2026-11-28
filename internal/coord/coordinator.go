@@ -188,6 +188,7 @@ func New(content cache.ContentStore, records cache.RecordStore, cfg Config) (*Co
 	c.pool = newPool(cfg, c.instance, func() (uint64, error) {
 		return c.generation(context.Background())
 	})
+	c.pool.cacheEpoch = c.cacheEpoch
 	var sharing []sched.SharingOption
 	var meter metric.Meter
 	if cfg.Telemetry != nil {
@@ -388,7 +389,7 @@ func (c *Coordinator) Register(ctx context.Context, info remote.WorkerInfo) (rem
 	return c.pool.Register(ctx, info)
 }
 
-func (c *Coordinator) NextAssignment(ctx context.Context, worker string) (*remote.Assignment, error) {
+func (c *Coordinator) NextAssignment(ctx context.Context, worker string) ([]byte, error) {
 	return c.pool.NextAssignment(ctx, worker)
 }
 
@@ -435,6 +436,16 @@ func (c *Coordinator) generation(ctx context.Context) (uint64, error) {
 		return 0, err
 	}
 	return generation + 1, nil
+}
+
+// cacheEpoch returns the cache generation the coordinator advertises, as generation does, and the record store's
+// cache epoch for it.
+func (c *Coordinator) cacheEpoch(ctx context.Context) (uint64, string, error) {
+	generation, epoch, err := c.records.CacheEpoch(ctx)
+	if err != nil && !errors.Is(err, cache.ErrNoCacheEpoch) {
+		return 0, "", err
+	}
+	return generation + 1, epoch, err
 }
 
 // offered reports whether the deployment offers platform: by configuration, or by a worker registered now.
@@ -774,11 +785,12 @@ func (c *Coordinator) run(ctx context.Context, req api.GraphRequest, native []st
 	b := sched.Backend{Content: c.content, Records: c.records, Checker: c.checker, Runner: c.sharing}
 	// An action whose image's platform the build runs natively waits for a worker of it rather than being emulated,
 	// even if none is registered now, as after a restart.
-	// A worker gives every cache empty, so each task's and layer's assignment says so, whatever the client asked: the
-	// workspace's name keys target history here, and chooses no cache.
+	// The client's clean build reaches each task's and layer's assignment: a worker started with --tool-caches
+	// honors it, and one without gives every cache empty anyway. The workspace's name keys target history here, and
+	// chooses the workspace's caches on a worker that keeps them.
 	opts := sched.Options{Rebuild: req.Rebuild, Timestamp: req.Timestamp, Emulate: req.Emulate, OptIn: true,
 		Bound: c.cfg.Bound, Native: native, Offered: c.offer(jobOf(ctx), native), Workspace: req.Workspace,
-		NoToolCaches: true}
+		NoToolCaches: req.NoToolCaches}
 	return sched.New(g, b, ev, opts).Run(ctx)
 }
 

@@ -115,7 +115,9 @@ holding one file with the ID, and makes it in these steps:
    If it did not move and a step failed with `ENOENT`, try again from step 1 a few times,
    then give up with `cache.ErrNoCacheEpoch`, so that nothing loops a caller forever;
    a cancelled context ends it at once.
-5. Once the generation is confirmed, and only when this call made the epoch,
+5. Once the generation is confirmed, and the first time a handle flushes the record directory for the epoch,
+   whichever handle made it, so that a failed flush or a handle that recreated an earlier generation's directory
+   before it saw the prune leaves nothing behind for long,
    remove the epoch directories and temporary directories of earlier generations, which nothing reads again,
    a crash's leftovers included, and never a current generation's, which another handle may be about to rename;
    a removal that fails is logged and left for a later call, and the call still returns the epoch;
@@ -158,7 +160,8 @@ The pool encodes each assignment's body right after `pick` has taken the attempt
 as the assignment's trace comes from the span `pick` starts, but outside `p.mu`,
 so a large encode never holds up other workers' polls and heartbeats,
 and the handler sends exactly the bytes it checked.
-The lease is running while it encodes, which for even a 16 MiB body takes far less than a lease.
+The attempt is the worker's while it encodes, but its lease can't expire then, and starts as the body is sent;
+an attempt that ends, or whose builds or poll leave, meanwhile is settled then, unsent.
 `remote.Workers.NextAssignment` returns that body as bytes, which the pool encodes with a `json.Encoder`,
 so it ends with the newline `writeJSON` adds today,
 and the handler sets the JSON content type and writes the bytes as they are.

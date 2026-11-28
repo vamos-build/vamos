@@ -80,7 +80,7 @@ classDiagram
     class Workers["remote.Workers"] {
         <<interface>>
         +Register(info) Registration
-        +NextAssignment(worker) Assignment
+        +NextAssignment(worker) encoded Assignment
         +Heartbeat(attempt, beat) HeartbeatAnswer
         +Events(attempt, events)
         +Report(attempt, report)
@@ -105,7 +105,7 @@ classDiagram
     ContentStore <|.. Client
     Executor <|.. Coordinator
     Workers <|.. Coordinator
-    Workers <|.. WorkerClient
+    WorkerClient ..> Workers : calls, decoding each Assignment
     Server o-- Executor
     Server o-- ContentStore
     Server o-- Workers
@@ -220,8 +220,11 @@ Execution timing enforces strict ordering:
 A worker keeps no [tool cache](storage.md#tool-caches) between attempts: its runner keeps no cache root, so every
 attempt mounts empty directories of its own, made in a `tool-caches/` directory of its buildah container's directory,
 on the store's volume, and records each cache as given empty in its result's provenance.
-The coordinator asks for them empty in every task and layer it assigns, as `sched.Request.NoToolCaches`, so that what
-a worker is told matches what it does; a BUILD file that mounts caches builds the same on a coordinator, only slower.
+The coordinator passes on the client's `--no-tool-caches`, as `sched.Request.NoToolCaches`, with the workspace's name
+and each cache's environment, and each assignment carries the coordinator's cache epoch,
+unless the coordinator can't read it or the assignment would not fit without leaving it out;
+a worker that keeps no caches ignores them, and a BUILD file that mounts caches builds the same on a coordinator,
+only slower.
 The runner deletes an attempt's caches itself before it removes the container, while the lease is still renewed,
 since `DeleteContainer` holds the store's locks throughout and would stall the worker's other attempts.
 What a killed or crashed attempt leaves goes with its container: `run.RemoveAttempt`, which the worker calls after

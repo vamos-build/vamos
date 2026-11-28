@@ -52,9 +52,10 @@ func newSpanMetrics(meter metric.Meter) (*spanMetrics, error) {
 		errs = append(errs, err)
 		return c
 	}
-	m.wait = histogram("vamos.attempts.wait", "s", "How long attempts waited for a worker.", durationBuckets)
-	m.duration = histogram("vamos.attempts.duration", "s", "How long attempts ran on a worker, a try each.",
-		durationBuckets)
+	m.wait = histogram("vamos.attempts.wait", "s", "How long each try of an attempt waited for a worker, counting "+
+		"again the wait of an attempt whose assignment the coordinator didn't send but queued again.", durationBuckets)
+	m.duration = histogram("vamos.attempts.duration", "s", "How long attempts ran on a worker, a try each, "+
+		"from the encode of its assignment; a try the coordinator never sent isn't counted.", durationBuckets)
 	m.cpu = histogram("vamos.attempts.cpu", "s", "The CPU time attempts used, a try each.", durationBuckets)
 	m.memory = histogram("vamos.attempts.memory.peak", "By", "The peak memory attempts used, a try each.",
 		memoryBuckets)
@@ -114,6 +115,9 @@ func (m *spanMetrics) tries(instance string, j *job, spans []tracing.Span, expor
 		case tracing.RoleWait:
 			m.wait.Record(spanContextOf(instance, j, s, exported), seconds(s))
 		case tracing.RoleTry:
+			if stringArg(s, "outcome") == "undelivered" {
+				continue // no worker was given it: the attempt waits again, under a try of the same number
+			}
 			ctx := spanContextOf(instance, j, s, exported)
 			platform, kind := stringArg(s, "platform"), stringArg(s, "kind")
 			m.duration.Record(ctx, seconds(s), metric.WithAttributes(attribute.String("platform", platform),

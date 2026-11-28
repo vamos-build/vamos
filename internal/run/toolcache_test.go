@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,9 +28,9 @@ import (
 	"go.podman.io/storage"
 )
 
-// TestToolCacheRequestsCross checks that an action's request keeps its tool caches, its workspace's name and whether
-// it asks for empty tool caches as a coordinator assigns it to a worker, and as the worker gives it to the subprocess
-// that runs it.
+// TestToolCacheRequestsCross checks that an action's request keeps its tool caches, its workspace's name, the
+// environments its caches are kept apart for and whether it asks for empty tool caches as a coordinator assigns it to
+// a worker, and as the worker gives it to the subprocess that runs it, with the tool cache root the worker chose.
 func TestToolCacheRequestsCross(t *testing.T) {
 	caches := []graph.ToolCache{{Path: "/cache", Label: "//tools:go-build", Owner: 1000, Group: 1000}}
 	req := &sched.Request{Action: &sched.Action{Kind: sched.KindTask, ToolCaches: caches}, Workspace: "com.acme.shop",
@@ -51,15 +52,20 @@ func TestToolCacheRequestsCross(t *testing.T) {
 		!slices.Equal(r.Action.ToolCaches, caches) {
 		t.Errorf("an assignment %s carries %+v; want its mounts, its workspace and that it is clean", data, r)
 	}
-	// Only a Runner in the job's process keeps a workspace's caches, so the environments never cross.
-	if strings.Contains(string(data), "scratch/linux/amd64") || assignment.Request.CacheEnvironments != nil {
-		t.Errorf("an assignment %s carries environments %v; want none", data, assignment.Request.CacheEnvironments)
+	// A worker that keeps caches keeps them apart by environment, so the environments cross.
+	if !maps.Equal(assignment.Request.CacheEnvironments, req.CacheEnvironments) {
+		t.Errorf("an assignment %s carries environments %v; want %v", data, assignment.Request.CacheEnvironments,
+			req.CacheEnvironments)
 	}
 	var input AttemptInput
-	data = roundTrip(AttemptInput{Attempt: "a-1", Request: req}, &input)
+	data = roundTrip(AttemptInput{Attempt: "a-1", Request: req, ToolCacheRoot: "/var/lib/containers/vamos/x"}, &input)
+	if input.ToolCacheRoot != "/var/lib/containers/vamos/x" {
+		t.Errorf("an attempt's input %s carries the tool cache root %q; want the worker's", data, input.ToolCacheRoot)
+	}
 	if r := input.Request; r == nil || r.Action == nil || r.Workspace != "com.acme.shop" || !r.NoToolCaches ||
-		!slices.Equal(r.Action.ToolCaches, caches) {
-		t.Errorf("an attempt's input %s carries %+v; want its mounts, its workspace and that it is clean", data, r)
+		!slices.Equal(r.Action.ToolCaches, caches) || !maps.Equal(r.CacheEnvironments, req.CacheEnvironments) {
+		t.Errorf("an attempt's input %s carries %+v; want its mounts, its workspace, its environments and that it is "+
+			"clean", data, r)
 	}
 }
 

@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -85,6 +86,20 @@ type fakeWorker struct {
 	reported []error  // the answers to each report
 	stop     context.CancelFunc
 	done     chan struct{}
+}
+
+// decodeAssignment returns the assignment that body, as the pool's NextAssignment returns it, holds, or nil for none.
+func decodeAssignment(t *testing.T, body []byte) *remote.Assignment {
+	t.Helper()
+	if body == nil {
+		return nil
+	}
+	var a remote.Assignment
+	if err := json.Unmarshal(body, &a); err != nil {
+		t.Error(err)
+		return nil
+	}
+	return &a
 }
 
 // startWorker registers a worker of platform with the fixture, and runs it until the test ends.
@@ -1463,56 +1478,61 @@ func checkTries(t *testing.T, f *fixture, outcome api.Outcome, want []string) {
 	}
 }
 
-// TestAssignmentsGiveToolCachesEmpty checks that every task and layer a coordinator assigns to a worker asks for empty
-// tool caches, as a worker gives them whatever it is asked, and carries the client's workspace name, which keys
-// history, but no environments, which only a Runner in the job's process reads; a pull's resolve, if a worker is
-// given one, mounts no cache, and carries neither.
-func TestAssignmentsGiveToolCachesEmpty(t *testing.T) {
-	f := newFixture(t, Config{})
-	var mu sync.Mutex
-	var requests []sched.Request
-	startWorker(t, f, amd64, 1, fakeRun(f, func(a *remote.Assignment, _ func() bool) error {
-		mu.Lock()
-		defer mu.Unlock()
-		requests = append(requests, *a.Request)
-		return nil
-	}))
-	// A task and the layer mount a cache, the layer with a run() step to lend it to.
-	req := changedTestGraph(t, f, "named", amd64, func(g *graph.Graph) {
-		cache := []graph.Mount{{Path: "/cache", Label: "//:tool"}}
-		g.Nodes[1].Task.ToolCaches = cache
-		g.Nodes[3].Layer.ToolCaches = cache
-		g.Nodes[3].Layer.Steps = append(g.Nodes[3].Layer.Steps,
-			graph.Step{Op: graph.OpRun, Display: `run(["app"])`, Argv: []string{"app"}})
-	})
-	req.Workspace = "com.acme.shop"
-	if outcome, _ := runJob(t, f.c, req); outcome.Failure != nil {
-		t.Fatalf("outcome = %+v", outcome.Failure)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	kinds := map[string]bool{}
-	for _, r := range requests {
-		kinds[r.Action.Kind] = true
-		if r.Action.Kind == sched.KindResolve {
-			if r.NoToolCaches || r.Workspace != "" {
-				t.Errorf("a resolve asks for no tool caches %v in workspace %q; want neither", r.NoToolCaches,
-					r.Workspace)
+// TestAssignmentsCarryToolCacheRequests checks that every task and layer a coordinator assigns to a worker asks for
+// empty tool caches just when the client did, and carries the client's workspace name and the environment of each
+// cache it mounts, which a worker that keeps caches chooses them by; a pull's resolve, if a worker is given one,
+// mounts no cache, and carries none of them.
+func TestAssignmentsCarryToolCacheRequests(t *testing.T) {
+	for _, noToolCaches := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noToolCaches=%v", noToolCaches), func(t *testing.T) {
+			f := newFixture(t, Config{})
+			var mu sync.Mutex
+			var requests []sched.Request
+			startWorker(t, f, amd64, 1, fakeRun(f, func(a *remote.Assignment, _ func() bool) error {
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, *a.Request)
+				return nil
+			}))
+			// A task and the layer mount a cache, the layer with a run() step to lend it to.
+			req := changedTestGraph(t, f, "named", amd64, func(g *graph.Graph) {
+				cache := []graph.Mount{{Path: "/cache", Label: "//:tool"}}
+				g.Nodes[1].Task.ToolCaches = cache
+				g.Nodes[3].Layer.ToolCaches = cache
+				g.Nodes[3].Layer.Steps = append(g.Nodes[3].Layer.Steps,
+					graph.Step{Op: graph.OpRun, Display: `run(["app"])`, Argv: []string{"app"}})
+			})
+			req.Workspace = "com.acme.shop"
+			req.NoToolCaches = noToolCaches
+			if outcome, _ := runJob(t, f.c, req); outcome.Failure != nil {
+				t.Fatalf("outcome = %+v", outcome.Failure)
 			}
-			continue
-		}
-		if !r.NoToolCaches || r.Workspace != "com.acme.shop" {
-			t.Errorf("an assigned %s action asks for no tool caches %v in workspace %q; want true in com.acme.shop",
-				r.Action.Kind, r.NoToolCaches, r.Workspace)
-		}
-		// Only a Runner in the job's process keeps a workspace's caches, so the environments never reach a worker.
-		if r.CacheEnvironments != nil {
-			t.Errorf("an assigned %s action names environments %v; want none", r.Action.Kind, r.CacheEnvironments)
-		}
-	}
-	for _, kind := range []string{sched.KindTask, sched.KindLayer} {
-		if !kinds[kind] {
-			t.Errorf("no %s action was assigned, of %d", kind, len(requests))
-		}
+			mu.Lock()
+			defer mu.Unlock()
+			kinds := map[string]bool{}
+			for _, r := range requests {
+				kinds[r.Action.Kind] = true
+				if r.Action.Kind == sched.KindResolve {
+					if r.NoToolCaches || r.Workspace != "" || r.CacheEnvironments != nil {
+						t.Errorf("a resolve asks for no tool caches %v in workspace %q with environments %v; "+
+							"want none", r.NoToolCaches, r.Workspace, r.CacheEnvironments)
+					}
+					continue
+				}
+				if r.NoToolCaches != noToolCaches || r.Workspace != "com.acme.shop" {
+					t.Errorf("an assigned %s action asks for no tool caches %v in workspace %q; want %v in "+
+						"com.acme.shop", r.Action.Kind, r.NoToolCaches, r.Workspace, noToolCaches)
+				}
+				if len(r.Action.ToolCaches) > 0 && r.CacheEnvironments["//:tool"] == "" {
+					t.Errorf("an assigned %s action names environments %v; want one for //:tool", r.Action.Kind,
+						r.CacheEnvironments)
+				}
+			}
+			for _, kind := range []string{sched.KindTask, sched.KindLayer} {
+				if !kinds[kind] {
+					t.Errorf("no %s action was assigned, of %d", kind, len(requests))
+				}
+			}
+		})
 	}
 }

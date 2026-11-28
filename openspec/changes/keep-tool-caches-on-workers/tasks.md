@@ -2,14 +2,14 @@
 
 ## 1. Carry what a caching worker needs
 
-- [ ] 1.1 Encode `sched.Request.CacheEnvironments` as `json:"cache_environments,omitempty"`,
+- [x] 1.1 Encode `sched.Request.CacheEnvironments` as `json:"cache_environments,omitempty"`,
       updating its comment and `internal/sched/doc.go`'s note that it is never encoded.
       Verify by extending `TestSchedulerCacheEnvironments`, or a `sched` test beside it,
       to check that a request with environments survives a JSON round trip and that its action's key is unchanged,
       and update the existing tests that require the map to be left out.
-- [ ] 1.2 Set `sched.Options.NoToolCaches` from `req.NoToolCaches` in `coord`'s `Coordinator.run`, updating its comment.
+- [x] 1.2 Set `sched.Options.NoToolCaches` from `req.NoToolCaches` in `coord`'s `Coordinator.run`, updating its comment.
       Verify with a `coord` test that a request's `NoToolCaches` reaches its assignments, both true and false.
-- [ ] 1.3 Give `cache.RecordStore` `CacheEpoch`, returning the current generation with a random ID made for it,
+- [x] 1.3 Give `cache.RecordStore` `CacheEpoch`, returning the current generation with a random ID made for it,
       which `Directory` keeps in a directory named for it,
       published by renaming a filled temporary directory so that two handles agree;
       the memory store keeps one in memory.
@@ -32,7 +32,7 @@
       that an unreadable generation is an error of its own
       while an epoch that can't be made returns the confirmed generation with `ErrNoCacheEpoch`,
       and that both record stores pass the shared cases.
-- [ ] 1.4 Give `remote.Assignment` and `remote.Registration` a `CacheEpoch`, the assignment's filled in `coord`'s pool,
+- [x] 1.4 Give `remote.Assignment` and `remote.Registration` a `CacheEpoch`, the assignment's filled in `coord`'s pool,
       with its body encoded right after `pick`, outside the pool's lock, and those bytes sent,
       which changes `remote.Workers.NextAssignment` to return the encoded body and the handler to write it
       as it is rather than encode it again,
@@ -54,7 +54,7 @@
       and still succeeds without one when the read fails,
       that an unreadable generation fails the attempt while an epoch that can't be made sends none,
       and that the attempt's generation keeps the coordinator's convention of one more than the store's count.
-- [ ] 1.5 Give `run.AttemptInput` `ToolCacheRoot`, left empty by the worker for now.
+- [x] 1.5 Give `run.AttemptInput` `ToolCacheRoot`, left empty by the worker for now.
       Verify by extending the existing test of the attempt's input to round-trip it, with the request's environments,
       and with `scripts/check`.
 

@@ -34,7 +34,12 @@
 // work for their platform: each action runs on its image's platform if the build runs that natively, and otherwise
 // on the build's execution platform, as sched.Request.RunPlatform says, so that a pool of several platforms builds
 // each natively; an action that runs no command goes to any worker while none of its platform is registered.
-// Slots go to the build with the fewest attempts running, then the oldest work.
+// Slots go to the build with the fewest attempts running, then the work first in the queue, which is the oldest but
+// for work taken back unsent, which goes back to the front.
+// An assignment carries the cache epoch its attempt was made in, read with the generation, and is encoded outside the
+// pool's lock once its attempt is taken, its lease not expiring meanwhile; one too large to send fails its attempt,
+// one killed or cancelled meanwhile ends unsent, one whose builds left meanwhile, or whose poll ended, waits again
+// unsent, and the rest are sent with their run and lease started then.
 // A build runs natively on the platforms offered, by configuration or by a registered worker, when it was submitted,
 // and on any offered since, as it reaches them; each joins its record before work is given to it, and none leaves,
 // so that a restart, before the workers register again, resumes it with the same platforms, and what ran natively

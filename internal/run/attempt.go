@@ -42,6 +42,9 @@ type AttemptInput struct {
 	CacheRepository string               `json:"cache_repository,omitempty"` // where built layers are pushed
 	PullThrough     map[string]string    `json:"pull_through,omitempty"`     // upstream registry to its cache
 	Trace           *tracing.CallContext `json:"trace,omitempty"`            // if set, the attempt is traced
+	// ToolCacheRoot is where the worker keeps the workspaces' tool caches for the attempt's cache epoch, as its
+	// assignment loop chose it; "" gives every cache empty.
+	ToolCacheRoot string `json:"tool_cache_root,omitempty"`
 }
 
 // AttemptLine is one line the subprocess prints: what the attempt printed, spans of its trace, or its report,
