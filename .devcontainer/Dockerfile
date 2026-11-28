@@ -81,6 +81,20 @@ RUN case "$(uname -m)" in \
       "golangci-lint-2.15.0-linux-$arch/golangci-lint" \
  && rm /tmp/golangci-lint.tar.gz
 
+# buildifier, which formats and lints BUILD and .star files with .buildifier.json and .buildifier-tables.json,
+# for the bazelbuild.vscode-bazel extension and scripts/check.
+# check.yml and the root BUILD's buildifier-tools install the same version.
+# Its module has no /v10 path, so `go install` can't fetch a release: take the release's binary.
+RUN case "$(uname -m)" in \
+      x86_64) arch=amd64 sum=470844069d710d0b7740e55007071c63e4d00be89a833dce5d1a91790e84dc28 ;; \
+      aarch64) arch=arm64 sum=e33b41bdb36eca5dfa69647333f4f148272654b98cddcea12f38fac5ec0a00ff ;; \
+      *) echo "no buildifier for $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /usr/local/bin/buildifier \
+      "https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-linux-$arch" \
+ && echo "$sum  /usr/local/bin/buildifier" | sha256sum -c - \
+ && chmod 755 /usr/local/bin/buildifier
+
 # Tools with no Fedora package:
 # - kubeconform, to check rendered Helm manifests against the Kubernetes schemas
 # - actionlint, to check the release and check workflows

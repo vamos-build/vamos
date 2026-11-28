@@ -28,8 +28,14 @@ GO_FLAGS = {
 # Reading ctx.os and ctx.arch is what makes each target platform's binary its own build.
 task(
     name = "build",
-    params = {"mode": param(default = "release", values = GO_FLAGS.keys())},
-    base = dep("golang", platform = EXEC_PLATFORM),
+    params = {"mode": param(
+        default = "release",
+        values = GO_FLAGS.keys(),
+    )},
+    base = dep(
+        "golang",
+        platform = EXEC_PLATFORM,
+    ),
     steps = lambda ctx: [
         workdir("/workspace"),
         add("build-files", "/workspace"),
@@ -38,7 +44,10 @@ task(
             GOARCH = ctx.arch,
             GOOS = ctx.os,
         ),
-        run(["go", "build"] + GO_FLAGS[ctx.mode] + [
+        run([
+            "go",
+            "build",
+        ] + GO_FLAGS[ctx.mode] + [
             "-o",
             "echo",
             "main.go",
@@ -54,7 +63,13 @@ layer(
     params = {"mode": "release"},
     base = "scratch",
     steps = [
-        add(dep("build", mode = arg("mode")), "/"),
+        add(
+            dep(
+                "build",
+                mode = arg("mode"),
+            ),
+            "/",
+        ),
     ],
     command = [
         "/echo",
@@ -65,7 +80,10 @@ layer(
 index(
     name = "echo",
     params = {"mode": "release"},
-    layer = dep("layer", mode = arg("mode")),
+    layer = dep(
+        "layer",
+        mode = arg("mode"),
+    ),
     platforms = [
         "linux/amd64",
         "linux/arm64",

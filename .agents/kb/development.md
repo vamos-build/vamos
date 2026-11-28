@@ -18,6 +18,23 @@ herdr skips first-run onboarding and starts panes in Bash.
 Git operations over HTTPS to `github.com`, including `git push`, use GitHub CLI credentials.
 
 Use gofmt and keep lines within 120 columns, counting a tab as four; `scripts/check` enforces both.
+Format `BUILD`, `BUILD.vms`, `WORKSPACE` and `.star` files with buildifier, from the repository root:
+
+```sh
+git ls-files -z -- BUILD '*/BUILD' BUILD.vms '*/BUILD.vms' WORKSPACE '*/WORKSPACE' '*.star' | xargs -0 buildifier
+```
+
+The devcontainer's bazelbuild.vscode-bazel extension does the same as a file is saved,
+and `scripts/check`, the check workflow and the root `BUILD`'s `buildifier` task fail on a file it would change.
+buildifier finds [.buildifier.json](../../.buildifier.json) beside the `WORKSPACE` above the working directory,
+so it must run from the root: in an example, the example's own `WORKSPACE` hides the root's configuration.
+`buildifier -r` misses `BUILD.vms`, hence the list of files.
+[.buildifier-tables.json](../../.buildifier-tables.json) replaces buildifier's Bazel tables.
+Its `NamePriority` orders each rule's and step's arguments as the reference documents them,
+`name` and `params` first and file selection last, and it sorts only `include` and `exclude`, whose order is moot.
+Without a priority, a keyword sorts alphabetically, which is harmless for `env()` and `dep()`;
+a new parameter needs a priority wherever that order would read badly.
+The `unsorted-dict-items` warning stays off, since a publication's `images` publish in their dictionary's order.
 For prose, use the semantic line breaks in [documentation.md](documentation.md), and its exceptions to wrapping.
 Match the existing comment density: document functions and add short explanations for non-obvious choices.
 Documentation placement is defined in [documentation.md](documentation.md);
