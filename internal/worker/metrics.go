@@ -11,7 +11,7 @@ import (
 // meterName names the meter of the worker's instruments, as the telemetry package names its own.
 const meterName = "github.com/vamos-build/vamos"
 
-// metrics are the worker's counters of what degrades quietly, each created at start so that it is exported from zero.
+// metrics are the worker's counters of what degrades quietly, each exported from zero once the worker is made.
 type metrics struct {
 	fenced, dropped, stuck metric.Int64Counter
 }
@@ -48,10 +48,15 @@ func newMetrics(provider metric.MeterProvider) (*metrics, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	for _, c := range []metric.Int64Counter{m.fenced, m.dropped, m.stuck} {
-		c.Add(context.Background(), 0) // so that each is exported from zero
-	}
 	return m, nil
+}
+
+// start adds zero to each counter, so that each is exported from zero; New calls it once nothing else can fail, so
+// that a worker that isn't made exports nothing.
+func (m *metrics) start() {
+	for _, c := range []metric.Int64Counter{m.fenced, m.dropped, m.stuck} {
+		c.Add(context.Background(), 0)
+	}
 }
 
 // count adds one to the counter of m that which returns, if m counts anything, as a Worker that New didn't make

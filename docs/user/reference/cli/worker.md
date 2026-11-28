@@ -18,6 +18,9 @@ Each target attempt runs inside an isolated cgroup and chroot environment.
 Each attempt reports what its processes used, read from its cgroup as it ends: its CPU time, and its peak memory
 where the memory controller is delegated to the worker's cgroup. The coordinator records both on the attempt's trace
 and in its metrics.
+A worker whose cgroup holds processes, as a container's first process does in a cgroup namespace of its own,
+moves them to a cgroup beneath it, `init`, so that it can pass the memory controller on to attempts' cgroups.
+If it can't, the worker logs why when it starts and runs without counting peak memory.
 
 ## Telemetry
 

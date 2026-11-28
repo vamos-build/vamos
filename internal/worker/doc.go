@@ -39,8 +39,11 @@
 // process's own end to stand.
 // The report carries what the attempt's processes used, read from its cgroup once the subprocess has exited and
 // before the cgroup is removed: its CPU time, always, and its peak memory where the memory controller reaches the
-// worker's cgroups, which the worker enables there if its own cgroup was given it; what the cgroup can't tell is left
-// out.
+// worker's cgroups, which the worker enables there if the cgroup above them was given it; what the cgroup can't tell
+// is left out.
+// A cgroup that holds processes can't pass controllers on, so a worker whose own cgroup is that one, as when it is a
+// container's first process in a cgroup namespace of its own, as the Helm chart starts it, first moves its cgroup's
+// processes, itself among them, to a leaf beneath it, init, as Docker-in-Docker does; it moves no other cgroup's.
 // The worker exports its own counters, of attempts it fenced, batches of events the coordinator didn't take and
 // cgroups a kill couldn't empty, over OTLP, as the standard OTEL_* variables say; it exports no spans, which its
 // coordinator does.

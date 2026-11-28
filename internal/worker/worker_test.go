@@ -791,6 +791,24 @@ func counted(t *testing.T, reader *sdkmetric.ManualReader, name string) int64 {
 	return 0
 }
 
+// TestWorkerThatCantContainExportsNothing checks that a worker that can't contain attempts, and so isn't made,
+// exports none of its counters.
+func TestWorkerThatCantContainExportsNothing(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	cfg := Config{Coordinator: "http://coordinator:8080", CgroupRoot: filepath.Join(t.TempDir(), "vamos")}
+	metered(t, reader)(&cfg)
+	if _, err := New(cfg); err == nil {
+		t.Fatal("New made a worker under a directory that isn't a cgroup v2 hierarchy")
+	}
+	var rm metricdata.ResourceMetrics
+	testenv.Must(t, reader.Collect(t.Context(), &rm))
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			t.Errorf("a worker that wasn't made exports %s", m.Name)
+		}
+	}
+}
+
 // TestWorkerCountsDroppedEvents checks that a worker counts the batches of an attempt's events the coordinator
 // didn't take, which it doesn't send again, and that its counters are exported from zero.
 func TestWorkerCountsDroppedEvents(t *testing.T) {
