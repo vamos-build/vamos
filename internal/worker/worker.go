@@ -86,10 +86,6 @@ func New(cfg Config) (*Worker, error) {
 	if root == "" {
 		root = cgroupRoot
 	}
-	contain, err := newContainment(root)
-	if err != nil {
-		return nil, err
-	}
 	client, err := remote.NewWorkerClient(cfg.Coordinator)
 	if err != nil {
 		return nil, err
@@ -98,10 +94,17 @@ func New(cfg Config) (*Worker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("making the worker's metrics: %w", err)
 	}
+	// Containment comes last, as it may move the worker's cgroup's processes, which a worker that isn't made mustn't
+	// leave moved; the metrics are exported only once it has succeeded.
+	contain, err := newContainment(root)
+	if err != nil {
+		return nil, err
+	}
+	m.start()
 	w := &Worker{cfg: cfg, client: client, contain: contain, metrics: m, attempts: map[string]*running{}}
 	if contain.noMemory != nil {
-		w.logf("attempts' peak memory isn't counted, as the memory controller can't reach their cgroups, which the "+
-			"worker's cgroup must be given: %v", contain.noMemory)
+		w.logf("attempts' peak memory isn't counted, as the memory controller can't reach their cgroups: %v",
+			contain.noMemory)
 	}
 	return w, nil
 }
