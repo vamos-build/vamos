@@ -129,10 +129,11 @@ func CheckLog(data []byte) error {
 const replayChunk = 64 << 10
 
 // ReplayLog writes a log recorded by a LogRecorder to stdout and stderr, in its original order,
-// stopping between records if ctx ends, once the records it has read are written.
+// stopping at the first change of record after ctx ends, even one a write of its own ended:
+// it writes what it has read of whole records, and finishes a record it has begun writing, but begins no other.
 // It joins consecutive records of a stream into writes of up to replayChunk bytes, since a log records each write
 // of the target's process, often a line, and each write a replay makes may become an event that an executor keeps for
-// its watchers, which keep only so many; a record longer than that is written as it is read, in writes of its own.
+// its watchers, which keep only so many; a record longer than that is written in pieces of replayChunk bytes.
 // A log that isn't whole fails once its good records, and what there is of a record cut short, have been written.
 func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) error {
 	r := bufio.NewReader(log)
@@ -148,30 +149,57 @@ func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) err
 			err = io.ErrShortWrite
 		}
 		pending.Reset()
+		if err != nil {
+			return fmt.Errorf("replaying log: %w", err)
+		}
+		return nil
+	}
+	// fail returns err once pending is written, with the error writing it, if any, on the same line.
+	fail := func(err error) error {
+		if werr := flush(); werr != nil {
+			return fmt.Errorf("%w, and %w", err, werr)
+		}
 		return err
+	}
+	// read reads n bytes of a record into pending, failing, once what there is is written, if they aren't there.
+	// It doesn't use io.CopyN, which drops an error that comes with the last of the bytes it asks for.
+	read := func(n uint64) error {
+		m, err := io.Copy(&pending, io.LimitReader(r, int64(n)))
+		if err == nil && uint64(m) < n {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return fail(fmt.Errorf("reading log: %w", err))
+		}
+		return nil
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(flush(), err)
+			return fail(err)
 		}
 		stream, err := r.ReadByte()
 		if errors.Is(err, io.EOF) {
 			return flush()
 		} else if err != nil {
-			return errors.Join(flush(), err)
+			return fail(fmt.Errorf("reading log: %w", err))
 		}
 		n, err := binary.ReadUvarint(r)
 		if err != nil {
-			return errors.Join(flush(), fmt.Errorf("reading log: %w", err))
+			return fail(fmt.Errorf("reading log: %w", err))
 		}
 		if stream != StreamStdout && stream != StreamStderr {
-			return errors.Join(flush(), fmt.Errorf("reading log: a record of stream %d, which no log has", stream))
+			return fail(fmt.Errorf("reading log: a record of stream %d, which no log has", stream))
 		}
 		if n > MaxLogSize {
-			return errors.Join(flush(), fmt.Errorf("reading log: a record of %d bytes, more than a log holds", n))
+			return fail(fmt.Errorf("reading log: a record of %d bytes, more than a log holds", n))
 		}
 		if stream != current || uint64(pending.Len())+n > replayChunk {
+			wrote := pending.Len() > 0
 			if err := flush(); err != nil {
+				return err
+			}
+			// The write may have ended ctx, as a watcher that has gone away does; this record is not yet read.
+			if err := ctx.Err(); wrote && err != nil {
 				return err
 			}
 			current, w = stream, stdout
@@ -179,14 +207,17 @@ func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) err
 				w = stderr
 			}
 		}
-		if n > replayChunk {
-			if _, err := io.CopyN(w, r, int64(n)); err != nil {
-				return fmt.Errorf("reading log: %w", err)
+		for n > replayChunk {
+			if err := read(replayChunk); err != nil {
+				return err
 			}
-			continue
+			if err := flush(); err != nil {
+				return err
+			}
+			n -= replayChunk
 		}
-		if _, err := io.CopyN(&pending, r, int64(n)); err != nil {
-			return errors.Join(flush(), fmt.Errorf("reading log: %w", err))
+		if err := read(n); err != nil {
+			return err
 		}
 	}
 }

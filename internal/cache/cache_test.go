@@ -272,8 +272,8 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // TestReplayLogRejectsMalformed checks that a log whose record names a stream no log has, is cut short, or is longer
 // than a log holds, fails as a log that isn't whole, once the records before it, and what there is of one cut short,
-// are written, rather than panicking or reading on
-// through a record as headers.
+// are written,
+// rather than panicking or reading on through a record as headers.
 func TestReplayLogRejectsMalformed(t *testing.T) {
 	for _, example := range []struct {
 		name string
@@ -344,3 +344,116 @@ type readerFunc func(p []byte) (int, error)
 
 // Read calls the function.
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// TestReplayLogCancelledByAWrite checks that a replay whose context ends while it writes, as one does when the watcher
+// it writes to goes away, stops at the end of the record that write was of, rather than reading and writing the
+// records after it.
+func TestReplayLogCancelledByAWrite(t *testing.T) {
+	for _, example := range []struct {
+		name string
+		log  []byte
+		want string // what stdout gets: the records up to the end of the one the cancelling write was of
+	}{
+		{
+			name: "at a change of stream",
+			log:  []byte("\x01\x03hi\n\x02\x04err\n\x01\x03hi\n"),
+			want: "hi\n",
+		},
+		{
+			name: "within a long record",
+			log: append(binary.AppendUvarint([]byte{StreamStdout}, replayChunk+1),
+				append(bytes.Repeat([]byte("x"), replayChunk+1), "\x02\x04err\n"...)...),
+			want: strings.Repeat("x", replayChunk+1),
+		},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var out, errOut bytes.Buffer
+			stdout := writerFunc(func(p []byte) (int, error) {
+				cancel()
+				return out.Write(p)
+			})
+			if err := ReplayLog(ctx, bytes.NewReader(example.log), stdout, &errOut); !errors.Is(err, context.Canceled) {
+				t.Errorf("ReplayLog = %v, want %v", err, context.Canceled)
+			}
+			if out.String() != example.want {
+				t.Errorf("stdout got %d bytes, want the %d up to the end of the record the cancelling write was of",
+					out.Len(), len(example.want))
+			}
+			if errOut.Len() != 0 {
+				t.Errorf("a replay cancelled by a write to stdout went on to write %q to stderr", errOut.String())
+			}
+		})
+	}
+}
+
+// TestReplayLogShortWrite checks that a writer that takes less than it is given, without saying why, fails a replay.
+func TestReplayLogShortWrite(t *testing.T) {
+	short := writerFunc(func(p []byte) (int, error) { return len(p) - 1, nil })
+	err := ReplayLog(t.Context(), bytes.NewReader([]byte("\x01\x03hi\n")), short, io.Discard)
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("ReplayLog = %v, want %v", err, io.ErrShortWrite)
+	}
+}
+
+// TestReplayLogRejectsARecordPastTheCap checks that a record just longer than a log holds fails a replay from its
+// header, even when its bytes are all there, rather than once they run out.
+func TestReplayLogRejectsARecordPastTheCap(t *testing.T) {
+	header := binary.AppendUvarint([]byte{StreamStdout}, MaxLogSize+1)
+	var written int64
+	out := writerFunc(func(p []byte) (int, error) {
+		written += int64(len(p))
+		return len(p), nil
+	})
+	body := io.LimitReader(zeros{}, MaxLogSize+1)
+	if err := ReplayLog(t.Context(), io.MultiReader(bytes.NewReader(header), body), out, out); err == nil {
+		t.Error("ReplayLog took a record longer than a log holds")
+	}
+	if written != 0 {
+		t.Errorf("a replay wrote %d bytes of a record longer than a log holds", written)
+	}
+}
+
+// zeros is an endless io.Reader of zero bytes.
+type zeros struct{}
+
+// Read fills p with zeros.
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// TestReplayLogReadError checks that a replay fails with an error reading its log, labelled as one, even one that
+// comes with the last bytes of a piece of a long record, and from a reader that would go on to give the rest.
+func TestReplayLogReadError(t *testing.T) {
+	broken := errors.New("broken")
+	first := append(binary.AppendUvarint([]byte{StreamStdout}, replayChunk+1),
+		bytes.Repeat([]byte("x"), replayChunk)...)
+	rest := []byte("x")
+	r := readerFunc(func(p []byte) (int, error) {
+		if len(first) > 0 {
+			n := copy(p, first)
+			first = first[n:]
+			if len(first) == 0 { // the error comes with the last of the first piece
+				return n, broken
+			}
+			return n, nil
+		}
+		n := copy(p, rest)
+		rest = rest[n:]
+		if n == 0 {
+			return 0, io.EOF
+		}
+		return n, nil
+	})
+	var out bytes.Buffer
+	err := ReplayLog(t.Context(), r, &out, io.Discard)
+	if !errors.Is(err, broken) || !strings.Contains(err.Error(), "reading log: ") {
+		t.Errorf("ReplayLog = %v, want %v, labelled as reading the log", err, broken)
+	}
+	if out.Len() != replayChunk || len(rest) != 1 {
+		t.Errorf("replayed %d bytes and left %d unread, want the %d read before the error and none after it",
+			out.Len(), len(rest), replayChunk)
+	}
+}
