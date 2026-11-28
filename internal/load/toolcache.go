@@ -114,9 +114,10 @@ func (v *mountValue) String() string {
 
 // newMount implements mount(label, path, environment), which a task's or layer's tool_caches lists.
 // Labels are relative to the package of the BUILD file running, as dep()'s are.
-// The target that mounts it resolves the label and checks the path and the environment's syntax, so that their
-// mistakes name the target; a .star file's call, whose labels must be absolute, checks the environment's syntax too,
-// as the call runs. The configured target binds the environment, once its bases are configured.
+// The target that mounts it resolves the label and checks the path, so that their mistakes name the target, and checks
+// the environment's syntax, reporting a mistake where mount() was called, since that is where it is fixed; a .star
+// file's call, whose labels must be absolute, checks the environment's syntax as the call runs.
+// The configured target binds the environment, once its bases are configured.
 func (w *workspace) newMount(
 	thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple,
 ) (starlark.Value, error) {
