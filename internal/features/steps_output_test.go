@@ -140,17 +140,21 @@ func (w *world) fails(usage bool, wants []string) {
 // each <barrier> by the URL of the scenario's barrier,
 // each <outside> by the folder of GivenAFileOutsideTheProjectHolds, each <coordinator> by the scenario's coordinator's
 // URL, each <digest of label> by the digest of the index or image that label names in the scenario's registry,
-// each <saved image N> by the short ID of the Nth image the scenario saved, as Vamos shows one, and each <job> by the
-// ID of the last job the scenario's coordinator accepted.
+// each <saved image N> by the short ID of the Nth image the scenario saved, as Vamos shows one,
+// each <ID of saved image N> by its whole ID, and each <job> by the ID of the last job the scenario's coordinator
+// accepted.
 func (w *world) atPlaceholders(s string) string {
 	w.t.Helper()
 	s = w.atHeldDigests(w.atOutside(w.atBarrier(w.atRegistry(w.atCoordinator(s)))))
 	for i, img := range w.saved {
+		if placeholder := fmt.Sprintf("<ID of saved image %d>", i+1); strings.Contains(s, placeholder) {
+			s = strings.ReplaceAll(s, placeholder, w.imageID(img))
+		}
 		if placeholder := fmt.Sprintf("<saved image %d>", i+1); strings.Contains(s, placeholder) {
 			s = strings.ReplaceAll(s, placeholder, w.imageID(img)[:12])
 		}
 	}
-	if strings.Contains(s, "<saved image ") {
+	if strings.Contains(s, "<saved image ") || strings.Contains(s, "<ID of saved image ") {
 		w.t.Fatalf("%q names a saved image that the scenario hasn't saved", s)
 	}
 	if strings.Contains(s, "<job>") {

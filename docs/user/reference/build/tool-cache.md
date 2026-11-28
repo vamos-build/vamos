@@ -109,8 +109,9 @@ Prefer the standalone prune when an affected configuration can't be named so,
 such as one whose list parameter holds an element with a comma, which `--set` would split,
 or when the attempts that wrote the stale results can't all be found.
 
-A target directly on `scratch` has no base to name, so its environment is its platform:
-targets on `scratch` for one platform share one cache, whatever their steps add, and nothing can split it further.
+A target directly on `scratch` has no base to name, so its environment is the platform its steps run for:
+a layer's image platform, emulated or not, and a task's run platform, that of the executor that runs it.
+Targets on `scratch` for one platform share one cache, whatever their steps add, and nothing can split it further.
 Install such a tool in a real base layer, or give it a cache label of its own,
 and name that layer as the environment of the targets built on it.
 
@@ -180,8 +181,16 @@ Some tools can break the assertion:
 ## Workspaces and owners
 
 A cache belongs to its workspace: it is kept by the workspace's name and the cache's label,
+and apart for each owner and group and each [environment](#the-environment),
 so workspaces named differently never share one, and renaming a workspace mounts the caches of the new name,
 empty unless a workspace of that name used them, while still reusing its results.
+A result's provenance records each cache its attempt mounted, whether it was given empty,
+and, for a workspace's cache, its environment's image ID, as a `sha256:` digest, or `scratch/` and the platform.
+The caches that an earlier Vamos kept, before environments, aren't mounted again,
+and stay on disk until a standalone `vamos prune`.
+Results that it built with them are still reused, since no key changed:
+if one may have come from a cache shared across environments, recover as [naming an environment](#the-environment)
+describes, or run a standalone `vamos prune`.
 Only a named workspace can mount caches:
 a target that mounts one fails to load in a workspace whose `WORKSPACE` file gives no name,
 saying that the workspace needs one.

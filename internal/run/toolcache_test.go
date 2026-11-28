@@ -20,6 +20,7 @@ import (
 	"github.com/vamos-build/vamos/internal/testenv"
 
 	"github.com/containerd/platforms"
+	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.podman.io/buildah"
 	"go.podman.io/buildah/define"
@@ -32,7 +33,7 @@ import (
 func TestToolCacheRequestsCross(t *testing.T) {
 	caches := []graph.ToolCache{{Path: "/cache", Label: "//tools:go-build", Owner: 1000, Group: 1000}}
 	req := &sched.Request{Action: &sched.Action{Kind: sched.KindTask, ToolCaches: caches}, Workspace: "com.acme.shop",
-		NoToolCaches: true}
+		NoToolCaches: true, CacheEnvironments: map[string]string{"//tools:go-build": "scratch/linux/amd64"}}
 	roundTrip := func(in, out any) []byte {
 		t.Helper()
 		data, err := json.Marshal(in)
@@ -49,6 +50,10 @@ func TestToolCacheRequestsCross(t *testing.T) {
 	if r := assignment.Request; r == nil || r.Action == nil || r.Workspace != "com.acme.shop" || !r.NoToolCaches ||
 		!slices.Equal(r.Action.ToolCaches, caches) {
 		t.Errorf("an assignment %s carries %+v; want its mounts, its workspace and that it is clean", data, r)
+	}
+	// Only a Runner in the job's process keeps a workspace's caches, so the environments never cross.
+	if strings.Contains(string(data), "scratch/linux/amd64") || assignment.Request.CacheEnvironments != nil {
+		t.Errorf("an assignment %s carries environments %v; want none", data, assignment.Request.CacheEnvironments)
 	}
 	var input AttemptInput
 	data = roundTrip(AttemptInput{Attempt: "a-1", Request: req}, &input)
@@ -220,10 +225,99 @@ func TestCoordinatorModeGivesCachesEmpty(t *testing.T) {
 				}
 			}
 			uses := recordedToolCaches(t, l)
-			if len(uses) != 2 || !uses[0].Empty || !uses[1].Empty {
-				t.Errorf("the results record the tool caches %+v; want each of the two given empty", uses)
+			if len(uses) != 2 || !uses[0].Empty || !uses[1].Empty || uses[0].Environment != "" ||
+				uses[1].Environment != "" {
+				t.Errorf("the results record the tool caches %+v; want each of the two given empty, with no "+
+					"environment", uses)
 			}
 		})
+	}
+}
+
+// TestPersistentCacheProvenance checks that a standalone build's result records the workspace's cache it mounted as
+// not given empty, created for it as it was, and kept for its base's image, as a sha256: digest.
+func TestPersistentCacheProvenance(t *testing.T) {
+	testenv.RequireBuildah(t)
+	l, err := NewLocal(testenv.PrivateStores(t).Options)
+	testenv.Must(t, err)
+	defer l.Close()
+	req := cacheGraph(t, l, "echo", testenv.NewNonce())
+	req.Workspace = "com.acme.shop"
+	outputOf(t, l, req)
+	uses := recordedToolCaches(t, l)
+	if len(uses) != 1 || uses[0].Empty || uses[0].Label != "//:tool" {
+		t.Fatalf("the result records the tool caches %+v; want //:tool, not given empty", uses)
+	}
+	if env, ok := strings.CutPrefix(uses[0].Environment, "sha256:"); !ok || digest.SHA256.Validate(env) != nil {
+		t.Errorf("the result records the environment %q; want busybox's image ID, as a sha256: digest",
+			uses[0].Environment)
+	}
+}
+
+// TestPersistentCachesProvenance checks that a task's own result records, for each of two workspace caches,
+// the environment its own mount gave it: the first by path, //:z, on the task's base,
+// and the second, //:a, naming the layer below it, each image's ID as a sha256: digest.
+// The loader's tests check that mounts declared out of path order keep their environments through sorting.
+func TestPersistentCachesProvenance(t *testing.T) {
+	testenv.RequireBuildah(t)
+	l, err := NewLocal(testenv.PrivateStores(t).Options)
+	testenv.Must(t, err)
+	defer l.Close()
+	exec := platforms.Format(platforms.Normalize(platforms.DefaultSpec()))
+	run := func(word string) []graph.Step {
+		return []graph.Step{{Op: graph.OpRun, Display: "run", Argv: []string{"sh", "-c", "echo " + word + " > /" +
+			word}}}
+	}
+	g := &graph.Graph{Version: graph.Version, ExecPlatform: exec, Roots: []graph.Ref{3}, Nodes: []graph.Node{
+		{Label: "busybox", Desc: `pull "busybox"`, Pull: &graph.Pull{
+			Image: "docker.io/library/busybox:1.36", Platform: exec, Digest: testenv.BusyboxIndex,
+		}},
+		{Label: "tools", Desc: `layer "tools"`, Layer: &graph.Layer{Base: 0, Platform: exec,
+			Steps: run(testenv.NewNonce())}},
+		{Label: "source", Desc: `layer "source"`, Layer: &graph.Layer{Base: 1, Platform: exec,
+			Steps: run(testenv.NewNonce())}},
+		{Label: "build", Desc: `task "build"`, Task: &graph.Task{Base: 2, Steps: run(testenv.NewNonce()),
+			ToolCaches: []graph.Mount{
+				{Path: "/a", Label: "//:z"},
+				{Path: "/z", Label: "//:a", Environment: new(graph.Ref(1))},
+			}}},
+	}}
+	testenv.Must(t, g.Validate())
+	content, err := l.ContentStore()
+	testenv.Must(t, err)
+	blob, err := content.PutBytes(t.Context(), graph.Encode(g))
+	testenv.Must(t, err)
+	platform, err := graph.ParsePlatform(exec)
+	testenv.Must(t, err)
+	outputOf(t, l, api.GraphRequest{Graph: blob, Version: graph.Version, Platform: platform,
+		Workspace: "com.acme.shop"})
+
+	// The layers' results name their images, the order of whose building tells them apart: tools is made first.
+	paths, err := filepath.Glob(filepath.Join(cacheDir(l.storeOptions), "ac", "*"))
+	testenv.Must(t, err)
+	var images []cache.ActionResult
+	var task *cache.ActionResult
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		testenv.Must(t, err)
+		var result cache.ActionResult
+		testenv.Must(t, json.Unmarshal(data, &result))
+		if result.Image != "" {
+			images = append(images, result)
+		} else {
+			task = &result
+		}
+	}
+	if len(images) != 2 || task == nil || task.Provenance == nil {
+		t.Fatalf("the build cache holds %d layers' results and the task's %v; want two and one", len(images), task)
+	}
+	slices.SortFunc(images, func(a, b cache.ActionResult) int {
+		return a.Provenance.Started.Compare(b.Provenance.Started)
+	})
+	tools, source := images[0].Image.String(), images[1].Image.String()
+	want := []cache.ToolCacheUse{{Label: "//:z", Environment: source}, {Label: "//:a", Environment: tools}}
+	if !slices.Equal(task.Provenance.ToolCaches, want) {
+		t.Errorf("the task's result records %+v; want %+v", task.Provenance.ToolCaches, want)
 	}
 }
 
@@ -438,9 +532,10 @@ func TestNonRootStepWithRemappedBuilder(t *testing.T) {
 					t.Fatalf("the caches' files were %q and are %q; want one more, the new mapping's", was, after)
 				}
 				name := filepath.Base(filepath.Dir(filepath.Dir(added[0])))
-				if want := "1000-1000-" + idMappingName(remapping(ids[0], ids[1])); name != want {
-					t.Errorf("the cache's directory is %s; want %s, for 1000:1000 named by the builder's mappings",
-						name, want)
+				want := "1000-1000-" + idMappingName(remapping(ids[0], ids[1])) + "-"
+				if env, ok := strings.CutPrefix(name, want); !ok || digest.SHA256.Validate(env) != nil {
+					t.Errorf("the cache's directory is %s; want %s and busybox's image ID, for 1000:1000 named by "+
+						"the builder's mappings", name, want)
 				}
 				for _, p := range []string{filepath.Dir(added[0]), added[0]} {
 					uid, gid, err := hostOwner(p)

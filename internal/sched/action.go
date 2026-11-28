@@ -33,7 +33,7 @@ const (
 type Action struct {
 	Version int    `json:"version"`
 	Kind    string `json:"kind"`           // KindLayer, KindTask or KindResolve
-	Base    string `json:"base,omitempty"` // image ID of the base, or "Scratch"
+	Base    string `json:"base,omitempty"` // image ID of the base, or Scratch, "scratch"
 	// Platform distinguishes layer images, including those on Scratch, whose base has no platform,
 	// and says which platform a resolve wants an image for.
 	// Tasks omit it: their results depend on the base and steps, which already contain configured values.

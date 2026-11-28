@@ -81,7 +81,7 @@
 
 ## 2. Scheduler and executor: keep caches apart by environment image
 
-- [ ] 2.1 Add `Request.CacheEnvironments`, a map from cache label to image ID tagged `json:"-"` and documented as
+- [x] 2.1 Add `Request.CacheEnvironments`, a map from cache label to image ID tagged `json:"-"` and documented as
   outside the key like `Workspace`, and have `prepareTarget` fill it from the node's mounts, the list `inputs` projects
   into `Action.ToolCaches`, using `s.images` for named environments and `Action.Base` for the default, and on scratch
   `scratch/` with a layer's image platform or a task's run platform, normalized; the local runner, only when choosing a
@@ -93,27 +93,27 @@
   without one; and with `internal/run` and `internal/coord` tests that a populated map is absent from an assignment's
   JSON and that the decoded request, with its nil map, runs a mount given empty with no environment in provenance, while
   a persistent attempt whose map lacks one of its labels fails before any step runs.
-- [ ] 2.2 Name the leaf directory `<owner>-<group>-<mapping>-<env>` in `persistentToolCache`, still published with
+- [x] 2.2 Name the leaf directory `<owner>-<group>-<mapping>-<env>` in `persistentToolCache`, still published with
   `data` inside, and update the comments on `toolCachesDir`, `persistentToolCache`, `countToolCaches` and
   `api.Pruned.ToolCaches`. Update the exact directory assertions in the layout and remapped-builder tests. Verify with
   `internal/run` tests, including scratch layers and scratch tasks for two platforms each choosing two directories, and
   `linux/arm64` and `linux/arm64/v8` choosing one, and that `toolcache_prune_test.go` counts one cache for each
   environment.
-- [ ] 2.3 Add `Environment` (`omitempty`) to `cache.ToolCacheUse` and record it for a workspace's cache only. Record the
+- [x] 2.3 Add `Environment` (`omitempty`) to `cache.ToolCacheUse` and record it for a workspace's cache only. Record the
   image as a `sha256:` digest. Verify on the mounting target's own result, not merged by label across results, that a
   record without the field still decodes, that a clean run's JSON omits it, that two mounts declared in reverse path
   order with distinct environments each record their own ID on the result, that an empty cache records none, and that a
   fresh persistent cache on scratch records `scratch/` and its platform and is not given empty, with `linux/arm64/v8`
   recorded in its normalized form; correct the `Action.Base` comment in `internal/sched/action.go`, which spells the
   sentinel `Scratch`; and add the provenance scenarios.
-- [ ] 2.4 Add the scenario of "Targets on scratch are kept apart by platform", which skips without emulation, written
+- [x] 2.4 Add the scenario of "Targets on scratch are kept apart by platform", which skips without emulation, written
   relative to the host with `anotherPlatform()` and `GivenThisMachineEmulates`, and the buildah scenarios of "A cache is
   kept apart for each environment" and "Naming a mount's environment keeps the hit" to
   `internal/features/tool_caches_test.go`. Keep a non-root writer in the owner rule by running its step as user 1000
   with `su` on the same image. Change the existing owner and `--no-tool-caches` scenarios as the spec's MODIFIED blocks
   do, so that the environment stays fixed (no change of base in `tool_caches_test.go`'s owner rule). Verify the full
   suite passes under chroot isolation.
-- [ ] 2.5 Update `docs/design/storage.md` (the tool caches layout, prune count and the outside-the-key diagram),
+- [x] 2.5 Update `docs/design/storage.md` (the tool caches layout, prune count and the outside-the-key diagram),
   `docs/user/reference/build/tool-cache.md` (Workspaces and owners: kept apart by environment; old caches wait for a
   prune), and `internal/run/doc.go` and `internal/sched/doc.go` where they describe cache directories or request
   metadata. In `docs/user/reference/remote.md`, beside the restart guidance, tell operators to drain builds before

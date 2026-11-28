@@ -222,6 +222,23 @@ func TestToolCaches_WhatACacheHoldsIsOutsideEveryKey(t *testing.T) {
 		w.ThenTheTargetsWere(statuses{task("build"): ran})
 	})
 
+	t.Run("Naming a mount's environment keeps the hit", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "tools", base = "busybox")
+			layer(name = "source", base = "tools", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /source"])])
+			task(name = "build", base = "source", tool_caches = [mount("tool")], steps = [run(["true"])])
+		`)
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`mount("tool")`, `mount("tool", environment = "tools")`)
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("build"): reused})
+	})
+
 	t.Run("Renaming the workspace reuses results", func(t *testing.T) {
 		w := newToolCacheWorld(t)
 		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.first")`})
@@ -287,8 +304,8 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 			tool_cache(name = "tool", path = "/cache")
 			layer(name = "deps", base = "busybox", tool_caches = [mount("tool")],
 			      steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() + ` > /cache/deps"])])
-			task(name = "app", base = "deps", tool_caches = [mount("tool")], steps = [run(["sh", "-c",
-			     'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/app'])])
+			task(name = "app", base = "deps", tool_caches = [mount("tool", environment = "busybox")],
+			     steps = [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/app'])])
 		`)
 		w.WhenIBuild("app")
 		w.ThenItSucceeds()
@@ -314,7 +331,7 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 			tool_cache(name = "tool", path = "/cache")
 			layer(name = "first", base = "busybox", tool_caches = [mount("tool")],
 			      steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() + ` > /cache/marker"])])
-			task(name = "second", base = "first", tool_caches = [mount("tool")],
+			task(name = "second", base = "first", tool_caches = [mount("tool", environment = "busybox")],
 			     steps = [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"'])])
 		`)
 		w.WhenIBuild("second", withNoToolCaches())
@@ -350,7 +367,8 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 }
 
 // TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted specifies that a result's provenance records the label of
-// each cache its attempt mounted and whether the executor gave it empty.
+// each cache its attempt mounted, whether the executor gave it empty, and, for a workspace's cache, the image ID of
+// the environment it was kept apart for, as a sha256: digest; a cache given empty has none.
 func TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted(t *testing.T) {
 	parallelRule(t)
 	t.Run("A clean build's provenance", func(t *testing.T) {
@@ -362,7 +380,30 @@ func TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted(t *testing.T) {
 		`)
 		w.WhenIBuild("build", withNoToolCaches())
 		w.ThenItSucceeds()
-		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//tools:go-build": true})
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//tools:go-build": {empty: true}})
+	})
+
+	t.Run("Provenance names the environment's image", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenThePackageDeclares("tools", testenv.PullBusybox)
+		w.GivenThePackageDeclares("tools", `
+			tool_cache(name = "go-build", path = "/cache/go-build")
+			layer(name = "tools", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+			` > /tools"])])
+		`)
+		w.GivenTheBuildFileDeclares(`
+			layer(name = "source", base = "//tools:tools")
+			task(name = "build", base = "source",
+			     tool_caches = [mount("//tools:go-build", environment = "//tools:tools")],
+			     steps = [run(["echo", "` + testenv.NewNonce() + `"])])
+		`)
+		w.WhenISave("//tools:tools")
+		w.ThenItSucceeds()
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{
+			"//tools:go-build": {environment: "sha256:<ID of saved image 1>"},
+		})
 	})
 }
 
@@ -1175,27 +1216,27 @@ func TestToolCaches_ACachesOwnerIsFixedByItsRuleWhenBuilt(t *testing.T) {
 	}
 }
 
+// theProbeAsAUser declares the tool cache "tool" at /cache and the task "probe", on busybox, whose step adds the user
+// builder, 1000:1000, and then, as root, the user its su names, lists /cache, as the observation "listing", and makes a
+// directory there named by its parameter "file", so that changing whom it runs as keeps its base.
+const theProbeAsAUser = `
+	tool_cache(name = "tool", path = "/cache")
+	task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
+	     steps = lambda ctx: [run(["sh", "-c", 'echo "builder:x:1000:1000::/tmp:/bin/sh" >> /etc/passwd; ' +
+	         'su root -c "echo observed listing=\\$(echo \\$(ls -A /cache)); mkdir /cache/' + ctx.file + '"'])])
+`
+
 // TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup specifies that an owner and group that haven't used a cache
 // find it empty, and that the executor never changes the owner of what another owner and group left in it.
 func TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup(t *testing.T) {
 	parallelRule(t)
 	t.Run("Changing a cache's owner gives it empty", func(t *testing.T) {
 		w := newToolCacheWorld(t)
-		w.GivenARegistry()
-		w.WhenIPush("busybox", "<registry>/nonroot:v1")
-		w.ThenItSucceeds()
-		w.GivenTheRegistrysImageRunsAs("<registry>/nonroot:v1", "1000:1000")
-		w.GivenTheBuildFileDeclares(`pull(name = "nonroot", image = "<registry>/nonroot", tag = "v1")`)
-		w.GivenTheBuildFileDeclares(`
-			tool_cache(name = "tool", path = "/cache")
-			task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; mkdir /cache/' + ctx.file])])
-		`)
+		w.GivenTheBuildFileDeclares(theProbeAsAUser)
 		w.WhenIBuild("probe", setting("file=one"))
 		w.ThenItSucceeds()
 		w.GivenTheBuildFileChanges(`path = "/cache")`, `path = "/cache", owner = "1000", group = "1000")`)
-		w.GivenTheBuildFileChanges(`base = "busybox", params`, `base = "nonroot", params`)
+		w.GivenTheBuildFileChanges(`su root`, `su builder`)
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": ""})
@@ -1203,27 +1244,158 @@ func TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup(t *testing.T) {
 
 	t.Run("Changing a cache's owner back finds what it held", func(t *testing.T) {
 		w := newToolCacheWorld(t)
-		w.GivenARegistry()
-		w.WhenIPush("busybox", "<registry>/nonroot:v1")
-		w.ThenItSucceeds()
-		w.GivenTheRegistrysImageRunsAs("<registry>/nonroot:v1", "1000:1000")
-		w.GivenTheBuildFileDeclares(`pull(name = "nonroot", image = "<registry>/nonroot", tag = "v1")`)
-		w.GivenTheBuildFileDeclares(`
-			tool_cache(name = "tool", path = "/cache")
-			task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; mkdir /cache/' + ctx.file])])
-		`)
+		w.GivenTheBuildFileDeclares(theProbeAsAUser)
 		w.WhenIBuild("probe", setting("file=one"))
 		w.ThenItSucceeds()
 		w.GivenTheBuildFileChanges(`path = "/cache")`, `path = "/cache", owner = "1000", group = "1000")`)
-		w.GivenTheBuildFileChanges(`base = "busybox", params`, `base = "nonroot", params`)
+		w.GivenTheBuildFileChanges(`su root`, `su builder`)
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": ""})
 		w.GivenTheBuildFileChanges(`path = "/cache", owner = "1000", group = "1000")`, `path = "/cache")`)
-		w.GivenTheBuildFileChanges(`base = "nonroot", params`, `base = "busybox", params`)
+		w.GivenTheBuildFileChanges(`su builder`, `su root`)
 		w.WhenIBuild("probe", setting("file=three"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+}
+
+// aProbeOn declares the task "probe", on base, which mounts the tool cache "tool" as mount gives it, lists /cache, as
+// the observation "listing", and then writes a file there named by its parameter "file".
+func aProbeOn(base, mount string) string {
+	return fmt.Sprintf(`
+		task(
+		    name = "probe",
+		    base = %q,
+		    params = {"file": "one"},
+		    tool_caches = [%s],
+		    steps = lambda ctx: [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' +
+		        ctx.file])],
+		)
+	`, base, mount)
+}
+
+// theToolsAndTheSource declares the tool cache "tool" at /cache, the layer "tools" on busybox, and the layer "source"
+// on it, which adds the glob "code" of the project's main.go.
+const theToolsAndTheSource = `
+	tool_cache(name = "tool", path = "/cache")
+	glob(name = "code", include = ["main.go"])
+	layer(name = "tools", base = "busybox")
+	layer(name = "source", base = "tools", steps = [add("code", "/src")])
+`
+
+// TestToolCaches_ACacheIsKeptApartForEachEnvironment specifies that a standalone local executor gives each mount the
+// workspace's cache kept apart for its environment's image: the image of the target its environment names, among the
+// mounting target's bases, or else of the mounting target's base; an image that hasn't used the cache finds it empty,
+// and one that has finds what it left.
+func TestToolCaches_ACacheIsKeptApartForEachEnvironment(t *testing.T) {
+	parallelRule(t)
+	t.Run("Targets on different bases keep apart", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "alpha", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /alpha"])])
+			layer(name = "beta", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /beta"])])
+			task(name = "on-alpha", base = "alpha", params = {"file": "one"}, tool_caches = [mount("tool")],
+			     steps = lambda ctx: [run(["sh", "-c",
+			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+			task(name = "on-beta", base = "beta", params = {"file": "one"}, tool_caches = [mount("tool")],
+			     steps = lambda ctx: [run(["sh", "-c",
+			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+		`)
+		w.WhenIBuild("on-alpha", setting("file=one"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("on-beta", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("on-alpha", setting("file=three"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	for _, example := range []struct {
+		name    string
+		mount   string // the probe's
+		listing string // what the second build lists
+	}{
+		{name: "A source change keeps a named environment's cache", mount: `mount("tool", environment = "tools")`,
+			listing: "one"},
+		{name: "A source change in the base gives the default environment's cache empty", mount: `mount("tool")`},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			w := newToolCacheWorld(t)
+			w.GivenTheProjectHolds(files{"main.go": "package main // " + testenv.NewNonce()})
+			w.GivenTheBuildFileDeclares(theToolsAndTheSource)
+			w.GivenTheBuildFileDeclares(aProbeOn("source", example.mount))
+			w.WhenIBuild("probe", setting("file=one"))
+			w.ThenItSucceeds()
+			w.GivenTheProjectHolds(files{"main.go": "package main // " + testenv.NewNonce()})
+			w.WhenIBuild("probe", setting("file=two"))
+			w.ThenItSucceeds()
+			w.ThenTheStepsObserved(observations{"listing": example.listing})
+		})
+	}
+
+	t.Run("A changed environment gives the cache empty", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheProjectHolds(files{"main.go": "package main"})
+		w.GivenTheBuildFileDeclares(theToolsAndTheSource)
+		w.GivenTheBuildFileDeclares(aProbeOn("source", `mount("tool", environment = "tools")`))
+		w.WhenIBuild("probe", setting("file=one"))
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`layer(name = "tools", base = "busybox")`,
+			`layer(name = "tools", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+				` > /tools"])])`)
+		w.WhenIBuild("probe", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+	})
+
+	t.Run("A pull names the environment", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "deps", base = "busybox")
+		`)
+		w.GivenTheBuildFileDeclares(aProbeOn("deps", `mount("tool", environment = "busybox")`))
+		w.WhenIBuild("probe", setting("file=one"))
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`layer(name = "deps", base = "busybox")`,
+			`layer(name = "deps", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+				` > /deps"])])`)
+		w.WhenIBuild("probe", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+}
+
+// TestToolCaches_TargetsOnScratchAreKeptApartByPlatform specifies that a target on scratch, whose environment is
+// scratch by default, finds the workspace's cache kept apart for each platform: a layer's image platform, emulated or
+// not, and a task's run platform.
+func TestToolCaches_TargetsOnScratchAreKeptApartByPlatform(t *testing.T) {
+	parallelRule(t)
+	t.Run("Scratch layers for two platforms", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenThisMachineEmulates(anotherPlatform())
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "shell", base = "busybox", source = "/out", include = ["**"], steps = [run(["sh", "-c",
+			     "set -e; mkdir -p /out/bin && cp /bin/busybox /out/bin && " +
+			     "for lib in /lib /lib64; do if [ -e $lib ]; then cp -RL $lib /out/; fi; done"])])
+			layer(name = "tools", base = "scratch", params = {"file": "one"}, tool_caches = [mount("tool")],
+			      steps = lambda ctx: [add("shell", "/"), run(["/bin/busybox", "sh", "-c",
+			          'echo "observed listing=$(echo $(/bin/busybox ls -A /cache))"; /bin/busybox touch /cache/' +
+			          ctx.file])])
+		`)
+		w.WhenIBuild("tools", setting("file=one"))
+		w.ThenItSucceeds()
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//:tool": {environment: "scratch/" + thisPlatform()}})
+		w.WhenIBuild("tools", setting("file=two"), forPlatform(anotherPlatform()))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("tools", setting("file=three"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": "one"})
 	})

@@ -1465,7 +1465,8 @@ func checkTries(t *testing.T, f *fixture, outcome api.Outcome, want []string) {
 
 // TestAssignmentsGiveToolCachesEmpty checks that every task and layer a coordinator assigns to a worker asks for empty
 // tool caches, as a worker gives them whatever it is asked, and carries the client's workspace name, which keys
-// history; a pull's resolve, if a worker is given one, mounts no cache, and carries neither.
+// history, but no environments, which only a Runner in the job's process reads; a pull's resolve, if a worker is
+// given one, mounts no cache, and carries neither.
 func TestAssignmentsGiveToolCachesEmpty(t *testing.T) {
 	f := newFixture(t, Config{})
 	var mu sync.Mutex
@@ -1503,6 +1504,10 @@ func TestAssignmentsGiveToolCachesEmpty(t *testing.T) {
 		if !r.NoToolCaches || r.Workspace != "com.acme.shop" {
 			t.Errorf("an assigned %s action asks for no tool caches %v in workspace %q; want true in com.acme.shop",
 				r.Action.Kind, r.NoToolCaches, r.Workspace)
+		}
+		// Only a Runner in the job's process keeps a workspace's caches, so the environments never reach a worker.
+		if r.CacheEnvironments != nil {
+			t.Errorf("an assigned %s action names environments %v; want none", r.Action.Kind, r.CacheEnvironments)
 		}
 	}
 	for _, kind := range []string{sched.KindTask, sched.KindLayer} {

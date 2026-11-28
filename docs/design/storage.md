@@ -209,8 +209,8 @@ and no key, record or image names what it holds.
 never what it makes, as a `run()` that fetches a pinned URL asserts that the URL is stable.
 Vamos verifies nothing of it.
 So the key covers how a mount shapes the container, its path, the cache's label, and its owner and group,
-and never what the cache holds, whether it holds anything, where the executor keeps it or the workspace's name,
-which travel in `sched.Request` as execution metadata.
+and never what the cache holds, whether it holds anything, where the executor keeps it, the workspace's name or the
+environment it is kept apart for, which travel in `sched.Request` as execution metadata.
 Because a cache never changes a result, any executor may give any cache empty, and a build succeeds either way:
 a coordinator's workers, `vamos coordinator --local` and `--no-tool-caches` all do.
 
@@ -221,13 +221,25 @@ tool-caches/
   <sha256 of the workspace name>/
     <sha256 of the canonical label>/
       label                         the label, for diagnostics
-      <owner>-<group>-<mapping>/    the rule's numeric IDs and a digest of the builder's ID mappings, or host
+      <owner>-<group>-<mapping>-<environment>/
+                                    the rule's numeric IDs, a digest of the builder's ID mappings, or host,
+                                    and the environment's image ID, or a digest of scratch/<platform>
         data/                       what is mounted, owned by the rule's owner and group on the host
 ```
 
 Digests keep `/` and `:` out of directory names, and the workspace's name out of the mount table a step can read.
 Each owner, group and ID mapping has a directory of its own, so no directory is ever chowned,
 and a builder that maps IDs otherwise finds an empty one rather than files it sees owned by IDs it no longer maps.
+Each environment has one too, so that a tool whose cache misses a change to its image,
+as Go's build cache misses the C headers that cgo reads, never finds what it made against another.
+The environment is the image ID of the pull or layer that the mount names among the target's bases,
+or of the target's base, which the scheduler resolves into `sched.Request.CacheEnvironments`;
+a target on scratch, which has no image, is kept apart by the platform its steps run for,
+a layer's image platform and a task's run platform.
+It is part of the leaf's name, rather than a level of its own, since a level published empty could be swapped out by
+a racing rename, which replaces an empty directory.
+A directory that an earlier version left, named without an environment, is never mounted again,
+and stays until the next standalone prune.
 A directory is made under a `.tmp-` name beside its place and renamed into it,
 so a rename that finds another attempt's in place lost a race, and no attempt sees one half made;
 one that a killed process left is never mounted, and stays until the next standalone prune.
@@ -240,23 +252,29 @@ flowchart TD
     clean{"request asks for<br/>empty caches?<br/>sched.Request.NoToolCaches"}
     name{"workspace name valid?<br/>graph.CheckWorkspaceName"}
     temp["an empty directory of the attempt's own,<br/>in its container's directory,<br/>deleted as the attempt ends"]
-    keep["the workspace's cache,<br/>tool-caches/&lt;workspace&gt;/&lt;label&gt;/&lt;owner&gt;-&lt;group&gt;-&lt;mapping&gt;/data"]
+    env{"request names the cache's<br/>environment?<br/>sched.Request.CacheEnvironments"}
+    keep["the workspace's cache,<br/>tool-caches/&lt;workspace&gt;/&lt;label&gt;/<br/>&lt;owner&gt;-&lt;group&gt;-&lt;mapping&gt;-&lt;environment&gt;/data"]
     fail["the attempt fails"]
     start -- "no: a worker,<br/>a local coordinator" --> temp
     start -- yes --> clean
     clean -- yes --> temp
     clean -- no --> name
     name -- no --> fail
-    name -- yes --> keep
+    name -- yes --> env
+    env -- no --> fail
+    env -- yes --> keep
 ```
 
 **Lock and lifetime.** Builds hold `cache.Directory`'s shared lock while they run,
 so a prune, which takes it exclusively, never deletes a cache that a build has mounted.
 A standalone prune renames all of `tool-caches/` aside under the exclusive lock and deletes it once it holds the lock
 shared again; a local coordinator's prune leaves it, since it holds standalone builds' caches.
+It counts the leaf directories it takes out of use, one for each workspace, label, owner, group, ID mapping and
+environment, and any that an earlier version left.
 An attempt's own empty caches live in its buildah container's directory, on the store's volume,
 and the runner deletes them before it removes the container, so that their deletion holds no store lock.
-Concurrent attempts share one cache; caches grow until a prune.
+Concurrent attempts share one cache; caches grow until a prune, and so do the caches of environments no target uses
+any longer, such as those of a base that adds the project's source, one for each edit.
 
 The runner checks each cache path where it resolves in the container, before the steps, before each `run()` step and
 after the last: see [run](../../internal/run/doc.go) and the tool cache reference's paths.
@@ -305,7 +323,7 @@ flowchart LR
         locs["image locations"]
         ts["--timestamp"]
         secv["secret values"]
-        tcv["what a tool cache holds,<br/>workspace name"]
+        tcv["what a tool cache holds,<br/>workspace name, environment"]
     end
     inputs --> key(("action key"))
     outside -. "never" .-x key

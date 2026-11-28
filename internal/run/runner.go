@@ -230,7 +230,7 @@ func (r *localRunner) runTarget(
 	if st.caches.active() {
 		for _, m := range st.caches.mounts {
 			result.Provenance.ToolCaches = append(result.Provenance.ToolCaches,
-				cache.ToolCacheUse{Label: m.Label, Empty: m.empty})
+				cache.ToolCacheUse{Label: m.Label, Empty: m.empty, Environment: environmentRecord(m.environment)})
 		}
 	}
 	// Save the log first, so that a failure saving it can't leave an image no result names.
@@ -607,10 +607,12 @@ var (
 // cache, to delete once it holds the lock shared again.
 const toolCachesTrash = toolCachesDir + ".trash-"
 
-// setToolCachesAside renames the build cache dir's tool-caches/ aside, under the prune's exclusive lock, so that no
-// build sees a cache vanish, and returns how many caches it held: owner directories, one for each workspace, label,
-// owner, group and ID mapping, never a .tmp- leftover or a label's directory. A failure to count is a warning, and the
-// count what was read; a missing tool-caches/ counts none; a failed rename fails the prune, counting none.
+// setToolCachesAside renames the build cache dir's tool-caches/ aside, under the prune's exclusive lock,
+// so that no build sees a cache vanish, and returns how many caches it held:
+// leaf directories, one for each workspace, label, owner, group, ID mapping and environment,
+// and any an earlier version left, never a .tmp- leftover or a label's directory.
+// A failure to count is a warning, and the count is what was read; a missing tool-caches/ counts none;
+// a failed rename fails the prune, counting none.
 func setToolCachesAside(dir string) (int, error, error) {
 	trash := filepath.Join(dir, toolCachesTrash+rand.Text())
 	err := renameDir(filepath.Join(dir, toolCachesDir), trash)
@@ -626,7 +628,8 @@ func setToolCachesAside(dir string) (int, error, error) {
 	return count, nil, nil
 }
 
-// countToolCaches counts the owner directories of the caches in root, a tool-caches/ directory.
+// countToolCaches counts the leaf directories of the caches in root, a tool-caches/ directory: one for each workspace,
+// label, owner, group, ID mapping and environment, and any that an earlier version left, which named no environment.
 func countToolCaches(root string) (int, error) {
 	count := 0
 	visible := func(e os.DirEntry) bool { return e.IsDir() && !strings.HasPrefix(e.Name(), ".tmp-") }
