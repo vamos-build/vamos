@@ -1863,8 +1863,11 @@ func (p *eventPrinter) handle(e api.Event) error {
 				"shown again; a build it resumed runs again, what finished before cached\n")
 			break
 		}
+		// What a target printed is in its log, in the build cache, which is whole, but what this command shows of it
+		// isn't: the gap may fall in the middle of a target's output.
 		fmt.Fprintf(p.stderr, "vamos: warning: the executor no longer had the events from %d to %d, "+
-			"so some progress wasn't shown; the targets' logs are whole\n", e.Position, e.First-1)
+			"so some progress and output weren't shown, though the build cache keeps what the targets printed\n",
+			e.Position, e.First-1)
 	}
 	return nil
 }

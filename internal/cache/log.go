@@ -125,31 +125,59 @@ func CheckLog(data []byte) error {
 	return ReplayLog(context.Background(), bytes.NewReader(data), io.Discard, io.Discard)
 }
 
+// ReplayChunk bounds the writes that ReplayLog joins records into.
+const ReplayChunk = 64 << 10
+
 // ReplayLog writes a log recorded by a LogRecorder to stdout and stderr, in its original order,
 // stopping between records if ctx ends.
+// It joins consecutive records of a stream into writes of up to ReplayChunk bytes, since a log records each write
+// of the target's process, often a line, and each write a replay makes may become an event that an executor keeps for
+// its watchers, which keep only so many; a record longer than that is a write of its own.
 // A log that isn't whole fails once its good records have been written.
 func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) error {
 	r := bufio.NewReader(log)
+	var pending bytes.Buffer // records of one stream, not yet written
+	var current byte         // the stream pending is for
+	var w io.Writer          // its writer
+	flush := func() error {
+		if pending.Len() == 0 {
+			return nil
+		}
+		_, err := w.Write(pending.Bytes())
+		pending.Reset()
+		return err
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stream, err := r.ReadByte()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return flush()
 		} else if err != nil {
-			return err
+			return errors.Join(flush(), err)
 		}
 		n, err := binary.ReadUvarint(r)
 		if err != nil {
-			return fmt.Errorf("reading log: %w", err)
+			return errors.Join(flush(), fmt.Errorf("reading log: %w", err))
 		}
-		w := stdout
-		if stream == StreamStderr {
-			w = stderr
+		if stream != current || pending.Len()+int(min(n, ReplayChunk+1)) > ReplayChunk {
+			if err := flush(); err != nil {
+				return err
+			}
+			current, w = stream, stdout
+			if stream == StreamStderr {
+				w = stderr
+			}
 		}
-		if _, err := io.CopyN(w, r, int64(n)); err != nil {
-			return fmt.Errorf("reading log: %w", err)
+		if n > ReplayChunk {
+			if _, err := io.CopyN(w, r, int64(n)); err != nil {
+				return fmt.Errorf("reading log: %w", err)
+			}
+			continue
+		}
+		if _, err := io.CopyN(&pending, r, int64(n)); err != nil {
+			return errors.Join(flush(), fmt.Errorf("reading log: %w", err))
 		}
 	}
 }

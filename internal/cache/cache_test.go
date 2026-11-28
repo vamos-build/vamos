@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -202,3 +203,67 @@ func mustWrite(t *testing.T, w io.Writer, s string) {
 		t.Fatal(err)
 	}
 }
+
+// TestReplayLogJoinsRecords checks that a replay joins a log's consecutive records of a stream into writes of at most
+// ReplayChunk bytes, so that a log of many short writes, as a command that prints line by line records, replays in
+// few writes, keeping every byte and the order of the streams, and that a record longer than that is passed on too.
+func TestReplayLogJoinsRecords(t *testing.T) {
+	d := newTestDirectory(t)
+	log, err := NewLog()
+	testenv.Must(t, err)
+	defer log.Discard()
+	out := log.Writer(StreamStdout, io.Discard)
+	errOut := log.Writer(StreamStderr, io.Discard)
+	var want strings.Builder
+	want.WriteString("[out]")
+	for i := range 10000 {
+		line := fmt.Sprintf("Get:%d http://example.com/pool/package-%d.deb\n", i, i)
+		mustWrite(t, out, line)
+		want.WriteString(line)
+	}
+	mustWrite(t, errOut, "warning\n")
+	long := strings.Repeat("x", ReplayChunk+1)
+	mustWrite(t, out, "short\n")
+	mustWrite(t, out, long)
+	mustWrite(t, out, "end\n")
+	want.WriteString("[err]warning\n[out]short\n" + long + "end\n")
+	saved, err := log.Save(t.Context(), d)
+	testenv.Must(t, err)
+	data, err := d.Read(t.Context(), *saved, MaxLogSize)
+	testenv.Must(t, err)
+
+	var both strings.Builder
+	var writes []int
+	last := ""
+	record := func(stream string) io.Writer {
+		return writerFunc(func(p []byte) (int, error) {
+			writes = append(writes, len(p))
+			if stream != last { // so that the order of the streams shows
+				both.WriteString("[" + stream + "]")
+				last = stream
+			}
+			both.Write(p)
+			return len(p), nil
+		})
+	}
+	testenv.Must(t, ReplayLog(t.Context(), bytes.NewReader(data), record("out"), record("err")))
+	if both.String() != want.String() {
+		t.Errorf("replayed %d bytes, not the %d the log recorded in its order", both.Len(), want.Len())
+	}
+	// The 10000 lines, about 550 kB, take 9 writes; then the warning, the short line, the long record, in pieces,
+	// and the end.
+	if len(writes) > 16 {
+		t.Errorf("replayed the log's %d records in %d writes, want them joined into few", 10000+4, len(writes))
+	}
+	for i, n := range writes {
+		if n > ReplayChunk {
+			t.Errorf("write %d is %d bytes, more than ReplayChunk, %d", i, n, ReplayChunk)
+		}
+	}
+}
+
+// writerFunc is an io.Writer of a function.
+type writerFunc func(p []byte) (int, error)
+
+// Write calls the function.
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

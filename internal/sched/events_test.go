@@ -1,8 +1,11 @@
 package sched
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"sync"
@@ -401,5 +404,64 @@ func TestRunJobWithoutStore(t *testing.T) {
 	}
 	if len(warned) != 1 || !strings.Contains(warned[0].Error(), "the build cache is locked") {
 		t.Errorf("warned %v; want why the manifest wasn't stored", warned)
+	}
+}
+
+// TestJobReplaysALongLogWhole checks that a cached target's log of more short records than a job retains events,
+// as a command that printed line by line leaves, replays into a job with the default retention whole, so that a
+// watcher that reads the job only once it has ended, as a remote client may, gets every line and no gap.
+func TestJobReplaysALongLogWhole(t *testing.T) {
+	store, err := cache.OpenDirectory(t.TempDir())
+	testenv.Must(t, err)
+	log, err := cache.NewLog()
+	testenv.Must(t, err)
+	defer log.Discard()
+	out := log.Writer(cache.StreamStdout, io.Discard)
+	var want strings.Builder
+	for i := range 2 * defaultRetention {
+		line := fmt.Sprintf("Get:%d http://example.com/pool/package-%d.deb\n", i, i)
+		if _, err := io.WriteString(out, line); err != nil {
+			t.Fatal(err)
+		}
+		want.WriteString(line)
+	}
+	saved, err := log.Save(t.Context(), store)
+	testenv.Must(t, err)
+	data, err := store.Read(t.Context(), *saved, cache.MaxLogSize)
+	testenv.Must(t, err)
+
+	var jobs Jobs
+	defer jobs.Stop()
+	id, err := jobs.Start(false, func(ctx context.Context, ev Events) api.Outcome {
+		// As Scheduler.replay passes on a cached target's log.
+		node := OutputFunc(func(stream byte, data []byte) { ev.Output(0, stream, data) })
+		if err := cache.ReplayLog(ctx, bytes.NewReader(data), StreamWriter{node, cache.StreamStdout},
+			StreamWriter{node, cache.StreamStderr}); err != nil {
+			return api.Outcome{Failure: &api.Failure{Message: err.Error()}}
+		}
+		return api.Outcome{}
+	})
+	testenv.Must(t, err)
+	j, err := jobs.Lookup(id)
+	testenv.Must(t, err)
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if _, err := j.Result(); err == nil {
+			break
+		} else if time.Since(start) > 10*time.Second {
+			t.Fatal("the job never ended")
+		}
+	}
+	var got strings.Builder
+	testenv.Must(t, j.Watch(t.Context(), 0, func(e api.Event) error {
+		switch e.Kind {
+		case api.EventGap:
+			t.Errorf("a watch from the start met a gap from %d to %d", e.Position, e.First-1)
+		case api.EventOutput:
+			got.Write(e.Data)
+		}
+		return nil
+	}))
+	if got.String() != want.String() {
+		t.Errorf("a watch from the start got %d bytes of the log's %d", got.Len(), want.Len())
 	}
 }
