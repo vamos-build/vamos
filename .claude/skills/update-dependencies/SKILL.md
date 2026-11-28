@@ -39,7 +39,7 @@ So the user invokes this skill the same way both times, and a session that was c
 | --- | --- |
 | Go toolchain | Fedora `golang` in the devcontainer ≥ the `go` line of [go.mod](../../../go.mod); [Dockerfile](../../../Dockerfile)'s `golang:1.NN-bookworm` and the root [BUILD](../../../BUILD)'s `golang` pull have go.mod's minor |
 | Go in the example | the devcontainer's Go minor; [examples/golang-cli/go.mod](../../../examples/golang-cli/go.mod)'s `go` line, its [BUILD](../../../examples/golang-cli/BUILD) tag `1.NN-alpine`, [vamos.lock](../../../examples/golang-cli/vamos.lock), its README's "`1.NN.x-alpine`", and the comment on line 62 of [smoke-checks.md](../../../.agents/kb/smoke-checks.md) |
-| Node.js major | Fedora `nodejs26`/`nodejs26-npm`, in the devcontainer and the root BUILD's `markdown-tools`; `node:26-alpine` in the BUILD files of typescript-mcp, typescript-ui and strawberry-react/ui; [docs/user/fundamentals.md](../../../docs/user/fundamentals.md) (its BUILD walkthrough and mermaid diagrams); the example READMEs' mermaid diagrams; `engines` and `@types/node` in typescript-mcp's package.json; `engines` in docs/site's package.json |
+| Node.js major | Fedora `nodejs26`/`nodejs26-npm`, in the devcontainer, the root BUILD's `markdown-tools` and check.yml; `node:26-alpine` in the BUILD files of typescript-mcp, typescript-ui and strawberry-react/ui; [docs/user/fundamentals.md](../../../docs/user/fundamentals.md) (its BUILD walkthrough and mermaid diagrams); the example READMEs' mermaid diagrams; `engines` and `@types/node` in typescript-mcp's package.json; `engines` in docs/site's package.json |
 | pnpm | Fedora `pnpm`; `packageManager` in [docs/site/package.json](../../../docs/site/package.json) and [examples/typescript-ui/package.json](../../../examples/typescript-ui/package.json); `pnpm@X` in [examples/typescript-ui/BUILD](../../../examples/typescript-ui/BUILD), [examples/strawberry-react/ui/BUILD](../../../examples/strawberry-react/ui/BUILD) and fundamentals.md |
 | Python minor | Fedora `python3`; `python:3.NN` / `3.NN-slim` in the fastmcp and strawberry-react/backend BUILD files and vamos.lock files; `--python-version 3.NN` in each lockfile header and README command; `target-version`/`pythonVersion` in [examples/fastmcp/pyproject.toml](../../../examples/fastmcp/pyproject.toml); `uv venv --python 3.NN` in the strawberry-react README |
 | kubectl | Fedora `kubernetes1.NN-client` matches the Kubernetes minor of the default node image of the `kind` that Fedora ships |
@@ -48,6 +48,7 @@ So the user invokes this skill the same way both times, and a session that was c
 | OpenSpec | the CLI version in the devcontainer and `generatedBy` in the generated skills and commands |
 | mermaid-cli | `puppeteer@X` in the devcontainer's `npm install -g` is within the `peerDependencies` range of the `@mermaid-js/mermaid-cli` version beside it |
 | golangci-lint | the Go that built it, which `golangci-lint version` reports, is at least the `go` line of go.mod: a release built with an older Go can't load the packages |
+| Check tools | `fedora:NN`, `nodejs26-npm`, and the golangci-lint version and amd64 SHA-256, govulncheck and markdownlint-cli2 in [.github/workflows/check.yml](../../../.github/workflows/check.yml) match the devcontainer's |
 
 ## Phase 1: the devcontainer
 
@@ -175,6 +176,9 @@ Ask once about the new majors found in this phase. Leave declined majors alone u
    Fedora's `containers-common` and `netavark` are unpinned.
 5. In the root BUILD's `check-tools`, keep the `go install` versions of golangci-lint and govulncheck
    at the devcontainer's versions.
+6. In [.github/workflows/check.yml](../../../.github/workflows/check.yml), keep its `fedora:NN` container,
+   its `nodejs26-npm`, and its golangci-lint version and amd64 SHA-256 (`GOLANGCI_LINT_SHA256`),
+   govulncheck and markdownlint-cli2 versions at the devcontainer's.
 
 ### Go example: [examples/golang-cli](../../../examples/golang-cli)
 
@@ -283,10 +287,12 @@ The image names and tags in Go tests and feature files are test data, not depend
 - The chart's own `version` and `appVersion` in [Chart.yaml](../../../remote/helm/vamos/Chart.yaml)
   version Vamos itself, not a dependency. Leave them alone.
 
-### GitHub Actions: [.github/workflows/release.yml](../../../.github/workflows/release.yml)
+### GitHub Actions: [release.yml](../../../.github/workflows/release.yml) and [check.yml](../../../.github/workflows/check.yml)
 
 Each `uses: owner/action@vN` follows its newest major. Find it with `gh release list -R <owner>/<action> --exclude-pre-releases`.
 A new major here is routine, so propose it with the others.
+`actions/cache/restore` and `actions/cache/save` in check.yml are actions within `actions/cache`:
+take their releases from it, and bump both together.
 Read its release notes for changed inputs, such as `docker/build-push-action`'s `outputs` and `cache-*`,
 and for a newer Node.js runtime.
 The runners `ubuntu-24.04` and `ubuntu-24.04-arm`, and the smoke test's `ubuntu:24.04`, are the glibc floor's platform.
@@ -323,6 +329,9 @@ Follow [.agents/kb/testing.md](../../../.agents/kb/testing.md) for every scope t
   - strawberry-react: the backend's `pyright && pytest` and the UI's `pnpm check`
 - The smoke checks in [.agents/kb/smoke-checks.md](../../../.agents/kb/smoke-checks.md) for the examples and the Dockerfile.
   For the release workflow, smoke check 11, which runs `actionlint`.
+  For the check workflow, `actionlint`, then a run on the pull request, as testing.md says;
+  a bump of `actions/cache` also needs the push to main and the pull request after it that testing.md asks of a change
+  to how the workflow caches, since only a push to main saves.
   For the chart, `helm lint --strict remote/helm/vamos`
   and `helm template vamos remote/helm/vamos | kubeconform -strict -summary`.
 - docs/site: `pnpm install && pnpm build && pnpm test`. Neither starts workerd, so if Wrangler or the date moved,
