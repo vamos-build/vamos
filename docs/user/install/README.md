@@ -30,7 +30,7 @@ vamos --help
 | [Install on Fedora](fedora.md) | You build directly on a Fedora host or VM |
 
 The [published image](https://github.com/vamos-build/vamos/pkgs/container/vamos) has the same binary,
-at `/usr/local/bin/vamos`, if you prefer to `COPY --from=ghcr.io/vamos-build/vamos:0.1.0` it into your own image.
+at `/usr/local/bin/vamos`, if you prefer to `COPY --from=ghcr.io/vamos-build/vamos:0.1.7` it into your own image.
 It is built on Fedora and has the runtime packages already.
 
 ## What install.sh does
