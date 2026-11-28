@@ -2,7 +2,7 @@
 
 ## 1. Load and graph: `mount(environment = ...)`
 
-- [ ] 1.1 Replace `ToolCaches []ToolCache` on `graph.Layer` and `graph.Task` with `[]graph.Mount`, each embedding a
+- [x] 1.1 Replace `ToolCaches []ToolCache` on `graph.Layer` and `graph.Task` with `[]graph.Mount`, each embedding a
   `ToolCache` and adding an `Environment *Ref` (`omitempty`), keep `Node.ToolCaches()` returning the `ToolCache`s, raise
   `graph.Version` to 6 with its comment, deriving the client version in `internal/cli/toolcache_test.go`'s
   `TestClientRefusesGraphVersion4` from `graph.Version` rather than the literal 5, and extend graph validation, with
@@ -12,7 +12,7 @@
   encoded JSON holding flat `path`, `label`, `owner`, `group` and no `environment` for a mount on the base, a version-5
   graph refused, and a deep chain in which every layer names the root as its environment staying within the existing
   validation scalability test's bounds.
-- [ ] 1.2 Give `mount()` an `environment` argument (`None` means unset) in `internal/load/toolcache.go`, show it in
+- [x] 1.2 Give `mount()` an `environment` argument (`None` means unset) in `internal/load/toolcache.go`, show it in
   `mountValue.String()`, canonicalize it in `resolveMounts`, keeping bare `scratch` as itself, and keep it in the
   template, refusing a tool cache or an undeclared name only at binding, and bind it, after configuration, in one walk
   of the base forest that binds each node's mounts before pushing the node onto its label's stack, to the nearest
@@ -49,7 +49,7 @@
   binding and misspelled, classification loading no package during a build, for an environment label in a top-level
   `.star` call resolved as its cache's label is, and for one graph holding a static target on both platforms, so both
   configurations share its template, whose mounts bind to different nodes without sharing the template's mount data.
-- [ ] 1.3 Add the scenarios of "Loading refuses an environment outside the target's bases" to
+- [x] 1.3 Add the scenarios of "Loading refuses an environment outside the target's bases" to
   `internal/features/tool_caches_test.go`. Add `vamos update` feature tests over the same literal and computed mounts,
   checking that the lockfile keeps a used pin and drops an obsolete one, that an environment naming a package nothing
   else loads doesn't bring that package's pulls into the lockfile, that one malformed literal mount in a hidden package
@@ -63,7 +63,7 @@
   each, and reach the package holding both BUILD files only through the environment label. Make each fixture valid apart
   from the environment under test: every mounting target has a `run()` step, an added task has an output, and pulls are
   qualified when declared in another package. Verify they pass without buildah.
-- [ ] 1.4 Document `environment` in `docs/user/reference/build/tool-cache.md` (Mounting a cache): the default, the
+- [x] 1.4 Document `environment` in `docs/user/reference/build/tool-cache.md` (Mounting a cache): the default, the
   base-chain rule, what naming an ancestor asserts about the layers after it, that under the default a target on a
   source layer leaves a new cache directory on every edit until a prune, `--no-tool-caches --rebuild` as the way out,
   rebuilding each affected configuration in dependency order, replacing the page's guidance on hand-written environment

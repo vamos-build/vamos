@@ -1478,7 +1478,7 @@ func TestAssignmentsGiveToolCachesEmpty(t *testing.T) {
 	}))
 	// A task and the layer mount a cache, the layer with a run() step to lend it to.
 	req := changedTestGraph(t, f, "named", amd64, func(g *graph.Graph) {
-		cache := []graph.ToolCache{{Path: "/cache", Label: "//:tool"}}
+		cache := []graph.Mount{{Path: "/cache", Label: "//:tool"}}
 		g.Nodes[1].Task.ToolCaches = cache
 		g.Nodes[3].Layer.ToolCaches = cache
 		g.Nodes[3].Layer.Steps = append(g.Nodes[3].Layer.Steps,

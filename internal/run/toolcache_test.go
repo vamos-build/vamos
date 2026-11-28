@@ -70,7 +70,7 @@ func cacheGraph(t *testing.T, l *Local, argv ...string) api.GraphRequest {
 		{Label: "build", Desc: `task "build"`, Task: &graph.Task{
 			Base:       0,
 			Steps:      []graph.Step{{Op: graph.OpRun, Display: "run", Argv: argv}},
-			ToolCaches: []graph.ToolCache{{Path: "/cache", Label: "//:tool"}},
+			ToolCaches: []graph.Mount{{Path: "/cache", Label: "//:tool"}},
 		}},
 	}}
 	testenv.Must(t, g.Validate())
@@ -281,7 +281,7 @@ func remappedGraph(t *testing.T, l *Local) api.GraphRequest {
 				"echo observed cache=$(stat -c %u:%g /cache); ls -A /cache > /tmp/held; " +
 				"echo observed held=$(wc -l < /tmp/held); echo written > /cache/written; " +
 				"echo observed written=$(stat -c %u:%g /cache/written)"}}},
-			ToolCaches: []graph.ToolCache{{Path: "/cache", Label: "//:tool", Owner: 1000, Group: 1000}},
+			ToolCaches: []graph.Mount{{Path: "/cache", Label: "//:tool", Owner: 1000, Group: 1000}},
 		}},
 		{Label: "check", Desc: `task "check"`, Task: &graph.Task{
 			Base: 1,

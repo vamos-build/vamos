@@ -20,6 +20,17 @@ type ToolCache struct {
 	Group uint32 `json:"group"`
 }
 
+// Mount is a tool cache that a layer or task mounts, and the environment that the executor keeps it apart for:
+// the node whose image names it, a base of the mounting node or a base of that, never the node itself,
+// or nil for its own base, whatever that is, scratch included.
+// The key covers the ToolCache alone, so naming an environment changes no action's key.
+// It is embedded so that the graph encodes a mount as one flat entry, with environment beside its path and label.
+type Mount struct {
+	ToolCache
+	// A pointer, so that Ref 0, a node like any other, isn't taken for the default.
+	Environment *Ref `json:"environment,omitempty"`
+}
+
 // MaxID is the largest owner or group a tool cache can have: 4294967295, one more, is what chown takes as
 // "leave unchanged".
 const MaxID = 4294967294
@@ -97,20 +108,22 @@ func ParseID(param, s string) (uint32, error) {
 	return uint32(n), nil
 }
 
-// checkToolCaches checks the tool caches a layer or task with steps mounts: each path one that CheckCachePath accepts,
-// sorted, none at or beneath another; each label canonical, as "//pkg:name", and mounted once; each owner and group in
-// range; and, if any is mounted, a run() step to lend them to.
+// checkToolCaches checks the tool caches the layer or task ref with steps mounts: each path one that CheckCachePath
+// accepts, sorted, none at or beneath another; each label canonical, as "//pkg:name", and mounted once; each owner and
+// group in range; each environment, if given, a node before ref; and, if any is mounted, a run() step to lend them to.
+// That each environment is among ref's bases is checked once every base is, by checkEnvironments.
 // Loading refuses all of these first, saying where, so an error here means a graph that Vamos didn't make.
-func checkToolCaches(caches []ToolCache, steps []Step) error {
+func checkToolCaches(ref Ref, mounts []Mount, steps []Step) error {
 	// Checked in time that grows with the caches' size, however many or deep they are, as a client can send a
 	// coordinator either: never in pairs, and never walking a path's ancestors, which is quadratic in its depth.
 	// open holds the earlier paths that are prefixes, as strings, of the last one, shortest first. The paths being
 	// sorted, any earlier path that is a prefix of c is a prefix of the path before c too, so once those that aren't
 	// prefixes of c are dropped, open holds every earlier path that c could be within. Each is checked by the byte
 	// after it in c: a "/" makes c within it. Being distinct prefixes of c, they are fewer than c's bytes.
-	labels := make(map[string]string, len(caches))
+	labels := make(map[string]string, len(mounts))
 	var open []ToolCache
-	for i, c := range caches {
+	for i, m := range mounts {
+		c := m.ToolCache
 		if err := CheckCachePath("tool cache path", c.Path); err != nil {
 			return err
 		}
@@ -124,9 +137,12 @@ func checkToolCaches(caches []ToolCache, steps []Step) error {
 		if other, ok := labels[c.Label]; ok {
 			return fmt.Errorf("tool cache %s is mounted twice, at %s and %s", c.Label, other, c.Path)
 		}
-		if i > 0 && caches[i-1].Path >= c.Path {
+		if i > 0 && mounts[i-1].Path >= c.Path {
 			return fmt.Errorf("tool caches at %s and %s aren't sorted by path, or are at one path",
-				caches[i-1].Path, c.Path)
+				mounts[i-1].Path, c.Path)
+		}
+		if env := m.Environment; env != nil && (*env < 0 || *env >= ref) {
+			return fmt.Errorf("tool cache %s's environment is %d, which isn't an earlier node", c.Label, *env)
 		}
 		for len(open) > 0 && !strings.HasPrefix(c.Path, open[len(open)-1].Path) {
 			open = open[:len(open)-1]
@@ -139,11 +155,72 @@ func checkToolCaches(caches []ToolCache, steps []Step) error {
 		labels[c.Label] = c.Path
 		open = append(open, c)
 	}
-	if len(caches) > 0 && !slices.ContainsFunc(steps, func(in Step) bool { return in.Op == OpRun }) {
+	if len(mounts) > 0 && !slices.ContainsFunc(steps, func(in Step) bool { return in.Op == OpRun }) {
 		return errors.New("it mounts tool caches but has no run() step to lend them to")
 	}
 	return nil
 }
+
+// checkEnvironments checks that the environment of every mount in g is a strict ancestor of the mounting node
+// in the forest that bases make: its base, or a base of that, transitively.
+// checkToolCaches has checked that each names an earlier node, and validateNode that each base does.
+// One walk of the forest gives each node the times it is entered and left, so that each check is two comparisons,
+// and validating takes time that grows with the graph's size,
+// however deep its chains or however many mounts name a root.
+func (g *Graph) checkEnvironments() error {
+	if !slices.ContainsFunc(g.Nodes, func(n Node) bool { return slices.ContainsFunc(n.Mounts(), hasEnvironment) }) {
+		return nil
+	}
+	children := make([][]Ref, len(g.Nodes))
+	for i := range g.Nodes {
+		if base := g.Nodes[i].Base(); base != Scratch {
+			children[base] = append(children[base], Ref(i))
+		}
+	}
+	// Each node is entered once, from its base, or as a root if it has none; a stack of frames keeps deep chains off
+	// the call stack.
+	enter, leave := make([]int, len(g.Nodes)), make([]int, len(g.Nodes))
+	clock := 0
+	type frame struct {
+		node Ref
+		next int // the next of its children to enter
+	}
+	var stack []frame
+	for i := range g.Nodes {
+		if g.Nodes[i].Base() != Scratch {
+			continue
+		}
+		stack = append(stack, frame{node: Ref(i)})
+		enter[i] = clock
+		clock++
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if top.next < len(children[top.node]) {
+				child := children[top.node][top.next]
+				top.next++
+				enter[child] = clock
+				clock++
+				stack = append(stack, frame{node: child})
+				continue
+			}
+			leave[top.node] = clock
+			clock++
+			stack = stack[:len(stack)-1]
+		}
+	}
+	for i := range g.Nodes {
+		for _, m := range g.Nodes[i].Mounts() {
+			if env := m.Environment; env != nil && (enter[*env] >= enter[i] || leave[*env] <= leave[i]) {
+				return fmt.Errorf("node %d (%s): tool cache %s's environment is node %d (%s), which isn't among its "+
+					"bases", i, g.Nodes[i].Desc, m.Label, *env, g.Nodes[*env].Desc)
+			}
+		}
+	}
+	return nil
+}
+
+// hasEnvironment reports whether m names an environment.
+func hasEnvironment(m Mount) bool { return m.Environment != nil }
 
 // canonicalLabel reports whether label is a target's label in canonical form, "//pkg:name", as loading makes it: a
 // clean package within the workspace, "" for its root, which may hold ":" as a directory's name can, then the name,

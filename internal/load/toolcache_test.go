@@ -73,7 +73,7 @@ func TestToolCacheOwner(t *testing.T) {
 				return
 			}
 			testenv.Must(t, err)
-			got := g.Node(g.Roots[0]).Task.ToolCaches
+			got := g.Node(g.Roots[0]).ToolCaches()
 			want := []graph.ToolCache{{Path: "/cache", Label: "//:tool", Owner: tc.want, Group: 7}}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("tool caches = %+v; want %+v", got, want)
@@ -160,13 +160,13 @@ task(
 		},
 	} {
 		n := g.Node(g.Roots[i])
-		if got := n.Task.ToolCaches; !reflect.DeepEqual(got, want) {
+		if got := n.ToolCaches(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s mounts %+v; want %+v", n.Desc, got, want)
 		}
 	}
 	base := g.Node(g.Node(g.Roots[1]).Task.Base)
 	want := []graph.ToolCache{{Path: "/cache/go-mod", Label: "//tools:go-mod"}}
-	if got := base.Layer.ToolCaches; !reflect.DeepEqual(got, want) {
+	if got := base.ToolCaches(); !reflect.DeepEqual(got, want) {
 		t.Errorf("%s mounts %+v; want %+v", base.Desc, got, want)
 	}
 }
@@ -467,9 +467,9 @@ tool_cache(name = "tool", path = "/cache")
 	testenv.Must(t, err)
 	want := []graph.ToolCache{{Path: "/cache", Label: "//:tool"}}
 	for i, got := range [][]graph.ToolCache{
-		g.Node(g.Roots[0]).Task.ToolCaches,
-		g.Node(g.Roots[1]).Task.ToolCaches,
-		g.Node(g.Roots[2]).Layer.ToolCaches,
+		g.Node(g.Roots[0]).ToolCaches(),
+		g.Node(g.Roots[1]).ToolCaches(),
+		g.Node(g.Roots[2]).ToolCaches(),
 	} {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s mounts %+v; want %+v", []string{"listed", "given", "positional"}[i], got, want)
@@ -486,7 +486,7 @@ task(name = "build", base = "scratch", tool_caches = [mount("tool", path = None)
 `, nil, "build")
 	testenv.Must(t, err)
 	want := []graph.ToolCache{{Path: "/cache", Label: "//:tool"}}
-	if got := g.Node(g.Roots[0]).Task.ToolCaches; !reflect.DeepEqual(got, want) {
+	if got := g.Node(g.Roots[0]).ToolCaches(); !reflect.DeepEqual(got, want) {
 		t.Errorf("build mounts %+v; want %+v", got, want)
 	}
 }

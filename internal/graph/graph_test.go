@@ -55,9 +55,9 @@ func testGraph(t *testing.T) *Graph {
 					},
 				},
 				Output: &Output{Source: "/out", Selection: testSelection(t, []string{"."}, nil, nil)},
-				ToolCaches: []ToolCache{
+				ToolCaches: []Mount{
 					{Path: "/cache/go-build", Label: "//tools:go-build", Owner: 1000, Group: 1000},
-					{Path: "/root/go/pkg/mod", Label: "//:go-mod"},
+					{Path: "/root/go/pkg/mod", Label: "//:go-mod", Environment: from(1)},
 				},
 			}},
 			{Label: "app", Desc: `layer "app"`, Layer: &Layer{
@@ -301,8 +301,8 @@ func TestGraphValidate(t *testing.T) {
 			name: "nested tool caches with another between them",
 			change: func(g *Graph) {
 				caches := &g.Nodes[2].Task.ToolCaches
-				*caches = append((*caches)[:1], ToolCache{Path: "/cache/go-build-x", Label: "//:x"},
-					ToolCache{Path: "/cache/go-build/mod", Label: "//:mod"})
+				*caches = append((*caches)[:1], Mount{Path: "/cache/go-build-x", Label: "//:x"},
+					Mount{Path: "/cache/go-build/mod", Label: "//:mod"})
 			},
 			want: "tool cache //:mod at /cache/go-build/mod is within //tools:go-build at /cache/go-build",
 		},
@@ -353,9 +353,49 @@ func TestGraphValidate(t *testing.T) {
 		{
 			name: "tool caches on a node with no run() step",
 			change: func(g *Graph) {
-				g.Nodes[3].Layer.ToolCaches = []ToolCache{{Path: "/cache", Label: "//:tool"}}
+				g.Nodes[3].Layer.ToolCaches = []Mount{{Path: "/cache", Label: "//:tool"}}
 			},
 			want: `node 3 (layer "app"): it mounts tool caches but has no run() step to lend them to`,
+		},
+		{
+			name:   "an environment that is no base",
+			change: func(g *Graph) { g.Nodes[2].Task.ToolCaches[0].Environment = new(Ref(0)) },
+			want: `node 2 (task "build"): tool cache //tools:go-build's environment is node 0 (glob "src"), ` +
+				"which isn't among its bases",
+		},
+		{
+			name:   "an environment that is the node itself",
+			change: func(g *Graph) { g.Nodes[2].Task.ToolCaches[0].Environment = new(Ref(2)) },
+			want: `node 2 (task "build"): tool cache //tools:go-build's environment is 2, ` +
+				"which isn't an earlier node",
+		},
+		{
+			name:   "scratch as an environment",
+			change: func(g *Graph) { g.Nodes[2].Task.ToolCaches[0].Environment = new(Ref(Scratch)) },
+			want:   "tool cache //tools:go-build's environment is -1, which isn't an earlier node",
+		},
+		{
+			name:   "an environment that names no node",
+			change: func(g *Graph) { g.Nodes[2].Task.ToolCaches[0].Environment = new(Ref(99)) },
+			want:   "tool cache //tools:go-build's environment is 99, which isn't an earlier node",
+		},
+		{
+			name:   "a negative environment",
+			change: func(g *Graph) { g.Nodes[2].Task.ToolCaches[0].Environment = new(Ref(-2)) },
+			want:   "tool cache //tools:go-build's environment is -2, which isn't an earlier node",
+		},
+		{
+			name: "an environment on a sibling branch",
+			change: func(g *Graph) {
+				// The layer app, on busybox too, is no base of the task build, though both are built on busybox.
+				g.Nodes[3].Layer.Steps = append(g.Nodes[3].Layer.Steps,
+					Step{Op: OpRun, Display: "run", Argv: []string{"x"}})
+				g.Nodes[3].Layer.ToolCaches = []Mount{
+					{Path: "/cache", Label: "//:tool", Environment: new(Ref(2))},
+				}
+			},
+			want: `node 3 (layer "app"): tool cache //:tool's environment is node 2 (task "build"), ` +
+				"which isn't among its bases",
 		},
 		{
 			name:   "a root that names no node",
@@ -389,19 +429,22 @@ func TestGraphValidate(t *testing.T) {
 // graph's size, validate in time that grows with their size, not with its square: many caches, or one deep path.
 func TestGraphValidateManyToolCaches(t *testing.T) {
 	const n = 100_000
-	many := make([]ToolCache, n)
+	many := make([]Mount, n)
 	for i := range many {
-		many[i] = ToolCache{Path: fmt.Sprintf("/cache/%06d/c", i), Label: fmt.Sprintf("//:c%06d", i)}
+		many[i] = Mount{Path: fmt.Sprintf("/cache/%06d/c", i), Label: fmt.Sprintf("//:c%06d", i)}
 	}
 	for _, tc := range []struct {
 		name   string
-		caches []ToolCache
+		caches []Mount
 	}{
 		{name: "many caches", caches: many},
-		{name: "one deep path", caches: []ToolCache{{Path: strings.Repeat("/a", 1_000_000), Label: "//:deep"}}},
+		{
+			name:   "one deep path",
+			caches: []Mount{{Path: strings.Repeat("/a", 1_000_000), Label: "//:deep"}},
+		},
 		{
 			name: "deep caches side by side",
-			caches: []ToolCache{
+			caches: []Mount{
 				{Path: strings.Repeat("/a", 500_000), Label: "//:one"},
 				{Path: strings.Repeat("/a", 500_000) + "b", Label: "//:two"},
 			},
@@ -419,6 +462,111 @@ func TestGraphValidateManyToolCaches(t *testing.T) {
 				t.Errorf("validating took %v", took)
 			}
 		})
+	}
+}
+
+// TestGraphValidateDeepEnvironments checks that a deep chain of layers, each naming the chain's root as the environment
+// of its cache, as a client could send a coordinator, validates in time that grows with the chain's length, not with
+// its square, and with no call per layer on the stack.
+func TestGraphValidateDeepEnvironments(t *testing.T) {
+	const n = 100_000
+	g := &Graph{Version: Version, ExecPlatform: "linux/amd64", Nodes: []Node{
+		{Label: "base", Desc: `pull "base"`, Pull: &Pull{Image: "docker.io/library/busybox:1.36",
+			Platform: "linux/amd64"}},
+	}}
+	run := []Step{{Op: OpRun, Display: "run", Argv: []string{"true"}}}
+	for i := 1; i <= n; i++ {
+		g.Nodes = append(g.Nodes, Node{Label: fmt.Sprintf("l%d", i), Desc: fmt.Sprintf("layer %d", i), Layer: &Layer{
+			Base:       Ref(i - 1),
+			Platform:   "linux/amd64",
+			Steps:      run,
+			ToolCaches: []Mount{{Path: "/cache", Label: "//:tool", Environment: new(Ref(0))}},
+		}})
+	}
+	g.Roots = []Ref{n}
+	start := time.Now()
+	if err := g.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// As TestGraphValidateManyToolCaches allows: a quadratic check takes far longer.
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("validating took %v", took)
+	}
+}
+
+// TestGraphValidateRefusesASiblingLayer checks that an environment must be an ancestor, not any earlier pull or layer:
+// a layer built on the same pull as the mounting task's base is refused.
+func TestGraphValidateRefusesASiblingLayer(t *testing.T) {
+	g := &Graph{Version: Version, ExecPlatform: "linux/amd64", Nodes: []Node{
+		{Label: "base", Desc: `pull "base"`, Pull: &Pull{Image: "docker.io/library/busybox:1.36",
+			Platform: "linux/amd64"}},
+		{Label: "tools", Desc: `layer "tools"`, Layer: &Layer{Base: 0, Platform: "linux/amd64"}},
+		{Label: "other", Desc: `layer "other"`, Layer: &Layer{Base: 0, Platform: "linux/amd64"}},
+		{Label: "check", Desc: `task "check"`, Task: &Task{
+			Base:       1,
+			Steps:      []Step{{Op: OpRun, Display: "run", Argv: []string{"true"}}},
+			ToolCaches: []Mount{{Path: "/cache", Label: "//:tool", Environment: new(Ref(2))}},
+		}},
+	}, Roots: []Ref{3, 2}}
+	want := `invalid build graph: node 3 (task "check"): tool cache //:tool's environment is node 2 (layer "other"), ` +
+		"which isn't among its bases"
+	if err := g.Validate(); err == nil || err.Error() != want {
+		t.Errorf("Validate() = %v; want %s", err, want)
+	}
+	g.Nodes[3].Task.ToolCaches[0].Environment = new(Ref(1))
+	testenv.Must(t, g.Validate())
+}
+
+// TestGraphEnvironmentRefZero checks that Ref 0, a node like any other, is an environment, and not taken for the
+// default, through a JSON round trip.
+func TestGraphEnvironmentRefZero(t *testing.T) {
+	g := &Graph{Version: Version, ExecPlatform: "linux/amd64", Nodes: []Node{
+		{Label: "base", Desc: `pull "base"`, Pull: &Pull{Image: "docker.io/library/busybox:1.36",
+			Platform: "linux/amd64"}},
+		{Label: "tools", Desc: `layer "tools"`, Layer: &Layer{Base: 0, Platform: "linux/amd64"}},
+		{Label: "check", Desc: `task "check"`, Task: &Task{
+			Base:       1,
+			Steps:      []Step{{Op: OpRun, Display: "run", Argv: []string{"true"}}},
+			ToolCaches: []Mount{{Path: "/cache", Label: "//:tool", Environment: new(Ref(0))}},
+		}},
+	}, Roots: []Ref{2}}
+	got, err := Decode(Encode(g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := got.Nodes[2].Task.ToolCaches[0].Environment; env == nil || *env != 0 {
+		t.Errorf("decoded environment = %v, want node 0", env)
+	}
+}
+
+// TestGraphMountEncoding checks that a mount encodes as one flat entry, as earlier graphs encoded a tool cache, with
+// its environment beside it only when it names one.
+func TestGraphMountEncoding(t *testing.T) {
+	g := testGraph(t)
+	encoded := string(Encode(g))
+	want := `"tool_caches":[{"path":"/cache/go-build","label":"//tools:go-build","owner":1000,"group":1000},` +
+		`{"path":"/root/go/pkg/mod","label":"//:go-mod","owner":0,"group":0,"environment":1}]`
+	if !strings.Contains(encoded, want) {
+		t.Errorf("encoded graph =\n%s\nwant it to hold\n%s", encoded, want)
+	}
+	got := testGraph(t).Nodes[2].ToolCaches()
+	wantCaches := []ToolCache{
+		{Path: "/cache/go-build", Label: "//tools:go-build", Owner: 1000, Group: 1000},
+		{Path: "/root/go/pkg/mod", Label: "//:go-mod"},
+	}
+	if !reflect.DeepEqual(got, wantCaches) {
+		t.Errorf("ToolCaches() = %v, want %v", got, wantCaches)
+	}
+}
+
+// TestGraphRefusesVersion5 checks that a graph of version 5, whose mounts name no environment, is refused, so that an
+// executor never builds it without the environments a client of this version would give.
+func TestGraphRefusesVersion5(t *testing.T) {
+	g := testGraph(t)
+	g.Version = 5
+	g.Nodes[2].Task.ToolCaches[1].Environment = nil // as a client of version 5 encoded it
+	if _, err := Decode(Encode(g)); err == nil || !strings.Contains(err.Error(), "version 5, want 6") {
+		t.Errorf("Decode() = %v, want version 5 refused", err)
 	}
 }
 

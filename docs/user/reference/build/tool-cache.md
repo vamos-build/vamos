@@ -11,12 +11,13 @@ and an edit rebuilds incrementally.
 ```python
 tool_cache(name = "go-build", path = "/cache/go-build")
 
+layer(name = "source", base = "tools", steps = [add("code", "/src")])
+
 task(
     name = "lint",
-    base = "tools",
-    tool_caches = [mount("go-build")],
+    base = "source",
+    tool_caches = [mount("go-build", environment = "tools")],
     steps = [
-        add("source", "/src"),
         workdir("/src"),
         build_env(GOCACHE = "/cache/go-build"),
         run(["go", "vet", "./..."]),
@@ -44,7 +45,7 @@ and a step that needs a variable to find it sets one with `build_env()`.
 and `mount(label, path = "/other")` mounts it at another path;
 `path = None` is the same as leaving it out.
 One cache can be mounted at different paths by different targets,
-and the cache is shared by every target that mounts it.
+and the cache is shared by every target that mounts it in the same environment.
 
 ```python
 tool_cache(name = "go-mod", path = "/go/pkg/mod")
@@ -61,6 +62,76 @@ layer(
     ],
 )
 ```
+
+### The environment
+
+A cache is kept apart for each environment, the image that its contents were made against,
+so that a tool whose cache misses a change to the image, as Go's build cache misses a change to the C headers and
+libraries that cgo uses, never finds what it made in another.
+By default the environment is the image of the mounting target's base.
+`mount(label, environment = "tools")` names another: the label of a pull or layer among the target's bases,
+its base or a base of that, at any depth,
+resolved relative to the `BUILD` file's package as the cache's own label is.
+`environment = None` is the same as leaving it out.
+The environment is the configuration of that label that the target's own chain of bases holds,
+so `environment = "tools"` names `dep("tools", flavor = "release")` in a chain built on it,
+and the `tools` for each platform in a target configured for several.
+Two targets share a cache only when their environments are one image, whatever labels lead there;
+a rebuilt environment with a new image ID, after a change to it or `--rebuild`, starts the cache empty.
+
+Name the layer that installs the tool and everything it reads, above any layer that adds the project's source.
+Under the default, a target whose base adds the source starts an empty cache after every edit,
+and leaves a whole new cache directory behind each time, until [`vamos prune`](../cache.md#storage-and-pruning)
+deletes them.
+The lint example above names `tools` for this reason.
+A cache whose contents don't depend on the image, such as Go's module cache,
+is likewise shared only by targets whose environments are one image,
+so targets on chains of bases that don't meet share it only if their environments, by chance, are the same image.
+
+Naming an environment is your assertion that the layers and steps after it change nothing that the tool's cache
+misses, as the default asserts it of the target's own steps.
+A layer below the target that installs another C header, with Go's build cache kept for `tools` above it,
+can make Go reuse objects built against the old header,
+and the result is cached as any other, since the environment, unlike the base, is no part of the target's key:
+naming one, or changing it, reuses the target's result.
+To recover, first correct the environment.
+Then, if any configuration will still mount a cache directory that a wrongly kept target wrote into,
+such as the environment it named, close every other handle on the store and run a standalone `vamos prune`,
+confirming that it succeeds before building again, and stop there, since a prune removes the results too.
+Otherwise, wait for every attempt that builds the affected keys with a warm cache to finish,
+from any target or workspace that builds the same action, or cancel it and wait for it to exit,
+since an attempt that already has a result can still record it, and start no new such attempt until you are done.
+Then rebuild each affected configuration with `--no-tool-caches --rebuild`, in dependency order,
+naming it as it is configured, with `--platform` and `--set`,
+since `--rebuild` forces only the targets named, and a dependency's label alone builds its default configuration.
+That replaces those results and leaves the cache as it was.
+Prefer the standalone prune when an affected configuration can't be named so,
+such as one whose list parameter holds an element with a comma, which `--set` would split,
+or when the attempts that wrote the stale results can't all be found.
+
+A target directly on `scratch` has no base to name, so its environment is its platform:
+targets on `scratch` for one platform share one cache, whatever their steps add, and nothing can split it further.
+Install such a tool in a real base layer, or give it a cache label of its own,
+and name that layer as the environment of the targets built on it.
+
+Loading refuses an environment that isn't a pull or layer among the target's bases, naming the target,
+the mount and the environment:
+`scratch`, which is never an environment, the target itself, a task, a tool cache,
+a target on another branch of the build, or one that isn't built at all.
+A name that a package the build has loaded doesn't declare is refused as a misspelling, with a suggestion,
+and a label of a directory with no `BUILD` file as naming no package.
+Which packages a build loads depends on everything it loads,
+so the same mistake can get a suggestion on one command line, and be refused as outside the bases on another.
+A label that isn't one, such as `":"` or `"tools:base"`, is refused where `mount()` is called.
+`vamos update` binds no environment, so it passes over one that names no base,
+but treats a label that isn't one as any mistake in `mount()`'s arguments.
+It fails on one in a literal `tool_caches` list of a target in a package it finds, or of one that such a target
+names as it is given, without a function of `ctx`.
+Anywhere else, such as a list that a function of `ctx` gives, a target that only a function of `ctx` leads to,
+or a target beside one that is named so, it keeps the pins it can't confirm.
+A malformed `mount()` in a `.star` file fails as loading the file does, wherever the update loads it.
+In a `.star` file, a `mount()` called as the file loads takes absolute labels alone, as `dep()` there does,
+so bare `"scratch"` there is no label and fails loading the file, while in a `BUILD` file it fails as it binds.
 
 A target mounts each cache for every one of its `run()` steps, and for no `add()` step,
 so a target that mounts caches needs a `run()` step.
@@ -94,8 +165,9 @@ Some tools can break the assertion:
 
 - A tool whose cache misses a change it doesn't track can return what it made before the change,
   as Go's build cache misses a change to the C libraries and headers that cgo uses.
-  Keep its cache in a directory beneath the mount named by what it doesn't track,
-  such as a digest of the image's installed packages.
+  The cache is kept apart for each [environment](#the-environment), whose image covers every file in it,
+  so a step of the target itself, or of a layer between it and the environment it names,
+  must not change what such a tool reads.
 - A tool that trusts files' sizes and modification times can return a stale result,
   since Vamos gives every file it adds the same time,
   as `go test` does with its cached results; run `go test -count=1`, which keeps the build cache.
