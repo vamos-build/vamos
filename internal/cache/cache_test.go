@@ -271,11 +271,13 @@ type writerFunc func(p []byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // TestReplayLogRejectsMalformed checks that a log whose record names a stream no log has, or is longer than a log
-// holds, fails as a log that isn't whole, rather than panicking or reading on through a record as headers.
+// holds, fails as a log that isn't whole, once the records before it are written, rather than panicking or reading on
+// through a record as headers.
 func TestReplayLogRejectsMalformed(t *testing.T) {
 	for _, example := range []struct {
 		name string
 		log  []byte
+		good string // what the records before the bad one hold
 	}{
 		{
 			name: "a record of no stream",
@@ -284,6 +286,7 @@ func TestReplayLogRejectsMalformed(t *testing.T) {
 		{
 			name: "a record of an unknown stream after a good one",
 			log:  []byte("\x01\x03hi\n\x07\x05hello"),
+			good: "hi\n",
 		},
 		{
 			name: "a record longer than a log holds",
@@ -293,6 +296,13 @@ func TestReplayLogRejectsMalformed(t *testing.T) {
 		t.Run(example.name, func(t *testing.T) {
 			if err := CheckLog(example.log); err == nil {
 				t.Error("CheckLog took the log as whole")
+			}
+			var out bytes.Buffer
+			if err := ReplayLog(t.Context(), bytes.NewReader(example.log), &out, &out); err == nil {
+				t.Error("ReplayLog took the log as whole")
+			}
+			if out.String() != example.good {
+				t.Errorf("replayed %q, want the good records before the bad one, %q", out.String(), example.good)
 			}
 		})
 	}

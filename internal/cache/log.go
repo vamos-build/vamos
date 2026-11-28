@@ -132,8 +132,8 @@ const ReplayChunk = 64 << 10
 // stopping between records if ctx ends, once the records it has read are written.
 // It joins consecutive records of a stream into writes of up to ReplayChunk bytes, since a log records each write
 // of the target's process, often a line, and each write a replay makes may become an event that an executor keeps for
-// its watchers, which keep only so many; a record longer than that is a write of its own.
-// A log that isn't whole fails once its good records have been written.
+// its watchers, which keep only so many; a record longer than that is written as it is read, in writes of its own.
+// A log that isn't whole fails once its good records, and what there is of a record cut short, have been written.
 func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) error {
 	r := bufio.NewReader(log)
 	var pending bytes.Buffer // records of one stream, not yet written

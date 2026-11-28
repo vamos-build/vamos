@@ -1,7 +1,6 @@
 package sched
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -299,8 +298,7 @@ func (s *Sharing) replay(ctx context.Context, result *cache.ActionResult, ev Out
 	if err != nil {
 		return err
 	}
-	return cache.ReplayLog(ctx, bytes.NewReader(log), StreamWriter{ev, cache.StreamStdout},
-		StreamWriter{ev, cache.StreamStderr})
+	return replayLog(ctx, ev, log)
 }
 
 // detach takes the job l off at; once no job is attached, the attempt is cancelled and taken out of flight,

@@ -20,7 +20,8 @@ const (
 	// progress events are small, and a watcher that falls this far behind has stopped reading.
 	// A cached target's replayed log comes all at once, so cache.ReplayLog joins consecutive records of a stream into
 	// few writes, each an event, lest a watcher that starts reading a moment later find its start gone;
-	// output that switches stream often still takes an event a switch, and can still leave a gap.
+	// output that switches stream often still takes an event a switch, and output past defaultRetentionBytes
+	// still pushes out the oldest, so either can still leave a gap.
 	defaultRetention = 4096
 	// defaultRetentionBytes bounds the output a Job's retained events hold, since command output can be large.
 	defaultRetentionBytes = 8 << 20

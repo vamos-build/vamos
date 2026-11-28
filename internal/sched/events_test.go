@@ -457,6 +457,9 @@ func TestJobReplaysALongLogWhole(t *testing.T) {
 		case api.EventGap:
 			t.Errorf("a watch from the start met a gap from %d to %d", e.Position, e.First-1)
 		case api.EventOutput:
+			if e.Stream != cache.StreamStdout {
+				t.Errorf("output event %d is of stream %d, not stdout", e.Position, e.Stream)
+			}
 			got.Write(e.Data)
 		}
 		return nil
