@@ -163,6 +163,7 @@ so a coordinator upgraded to a Vamos whose graph version changed fails each buil
 saying which graph version that build's graph has.
 Before such an upgrade, drain the coordinator: let its builds finish, or cancel them, before stopping it,
 and resubmit any build that the upgrade interrupted.
+Which workers an upgraded coordinator accepts is in the [worker reference](cli/worker.md#compatibility).
 
 ### Joining a CI trace
 
