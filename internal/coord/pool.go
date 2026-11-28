@@ -204,7 +204,8 @@ func (p *pool) wake() {
 func (p *pool) Register(_ context.Context, info remote.WorkerInfo) (remote.Registration, error) {
 	if info.ActionVersion != sched.ActionVersion {
 		return remote.Registration{}, fmt.Errorf("the worker runs action version %d, but this coordinator runs %d; "+
-			"both must run the same version of vamos", info.ActionVersion, sched.ActionVersion)
+			"a worker must run a release of vamos with the coordinator's action version",
+			info.ActionVersion, sched.ActionVersion)
 	}
 	if info.Capacity <= 0 {
 		return remote.Registration{}, errors.New("the worker offers no capacity")

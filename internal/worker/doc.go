@@ -40,7 +40,8 @@
 // The report carries what the attempt's processes used, read from its cgroup once the subprocess has exited and
 // before the cgroup is removed: its CPU time, always, and its peak memory where the memory controller reaches the
 // worker's cgroups, which the worker enables there if the cgroup above them was given it; what the cgroup can't tell
-// is left out.
+// is left out. The peak is memory.peak's, which counts the page cache of the files the attempt read and wrote, so it
+// can be far more than the attempt's processes allocated.
 // A cgroup that holds processes can't pass controllers on, so a worker whose own cgroup is that one, as when it is a
 // container's first process in a cgroup namespace of its own, as the Helm chart starts it, first moves its cgroup's
 // processes, itself among them, to a leaf beneath it, init, as Docker-in-Docker does; it moves no other cgroup's.

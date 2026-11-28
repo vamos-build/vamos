@@ -175,7 +175,8 @@ It shows:
 - `BUILD` file parsing and package loading.
 - Input glob evaluation and source file hashing.
 - Execution steps for pulls, tasks, and layers, with their files and bytes.
-- CPU time for remote attempts when reported by the worker, and peak memory when the worker's cgroup has the memory controller.
+- CPU time for remote attempts when reported by the worker,
+  and peak memory, page cache included, when the worker's cgroup has the memory controller.
 - Cache hits, with when the result was made, how long making it took, and the time reusing it saved,
   and cache misses, with why each target missed (see [why a target missed](#why-a-target-missed)).
 - Delivery operations (pushing to registries, loading into Docker, saving archives).

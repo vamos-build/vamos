@@ -18,6 +18,9 @@ Each target attempt runs inside an isolated cgroup and chroot environment.
 Each attempt reports what its processes used, read from its cgroup as it ends: its CPU time, and its peak memory
 where the memory controller is delegated to the worker's cgroup. The coordinator records both on the attempt's trace
 and in its metrics.
+The peak memory is the cgroup's `memory.peak`, which counts the page cache of the files the attempt read and wrote,
+as well as the memory its processes allocated, so an attempt that installs packages or writes large files can report
+several times the memory it needs: the kernel reclaims the cache when memory is short.
 A worker whose cgroup holds processes, as a container's first process does in a cgroup namespace of its own,
 moves them to a cgroup beneath it, `init`, so that it can pass the memory controller on to attempts' cgroups.
 If it can't, the worker logs why when it starts and runs without counting peak memory.
@@ -41,6 +44,14 @@ it starts; with none set, it exports nothing. It exports no traces: its coordina
 it killed as their lease couldn't be renewed; `vamos.worker.events.dropped`, batches of an attempt's output and spans
 the coordinator didn't take, but for those of an attempt it no longer counts; and `vamos.worker.cgroups.stuck`,
 attempts' cgroups a kill couldn't empty in time, once each. Each is exported from zero.
+
+A coordinator accepts a worker whose action version is its own, whichever release of Vamos the worker runs,
+and refuses one whose action version differs when it registers, naming both versions.
+The action version changes when what a cache key covers or how a target is built changes,
+so a worker it accepts builds what the coordinator expects; a release that changes nothing of that keeps it.
+During a rolling upgrade, workers of the earlier release therefore keep working for an upgraded coordinator
+if the action version is unchanged, and are refused, until they are replaced, if it changed.
+Run the coordinator and its workers on the same release once the upgrade is done.
 
 Workers require root privileges, cgroup v2, a dedicated cgroup namespace, and chroot isolation.
 See the [Remote execution reference](../remote.md#worker-requirements) for complete worker requirements.
