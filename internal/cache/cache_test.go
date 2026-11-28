@@ -207,7 +207,7 @@ func mustWrite(t *testing.T, w io.Writer, s string) {
 }
 
 // TestReplayLogJoinsRecords checks that a replay joins a log's consecutive records of a stream into writes of at most
-// ReplayChunk bytes, so that a log of many short writes, as a command that prints line by line records, replays in
+// replayChunk bytes, so that a log of many short writes, as a command that prints line by line records, replays in
 // few writes, keeping every byte and the order of the streams, and that a record longer than that is passed on too.
 func TestReplayLogJoinsRecords(t *testing.T) {
 	d := newTestDirectory(t)
@@ -224,7 +224,7 @@ func TestReplayLogJoinsRecords(t *testing.T) {
 		want.WriteString(line)
 	}
 	mustWrite(t, errOut, "warning\n")
-	long := strings.Repeat("x", ReplayChunk+1)
+	long := strings.Repeat("x", replayChunk+1)
 	mustWrite(t, out, "short\n")
 	mustWrite(t, out, long)
 	mustWrite(t, out, "end\n")
@@ -258,8 +258,8 @@ func TestReplayLogJoinsRecords(t *testing.T) {
 		t.Errorf("replayed the log's %d records in %d writes, want them joined into few", 10000+4, len(writes))
 	}
 	for i, n := range writes {
-		if n > ReplayChunk {
-			t.Errorf("write %d is %d bytes, more than ReplayChunk, %d", i, n, ReplayChunk)
+		if n > replayChunk {
+			t.Errorf("write %d is %d bytes, more than replayChunk, %d", i, n, replayChunk)
 		}
 	}
 }
@@ -270,8 +270,9 @@ type writerFunc func(p []byte) (int, error)
 // Write calls the function.
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// TestReplayLogRejectsMalformed checks that a log whose record names a stream no log has, or is longer than a log
-// holds, fails as a log that isn't whole, once the records before it are written, rather than panicking or reading on
+// TestReplayLogRejectsMalformed checks that a log whose record names a stream no log has, is cut short, or is longer
+// than a log holds, fails as a log that isn't whole, once the records before it, and what there is of one cut short,
+// are written, rather than panicking or reading on
 // through a record as headers.
 func TestReplayLogRejectsMalformed(t *testing.T) {
 	for _, example := range []struct {
@@ -287,6 +288,11 @@ func TestReplayLogRejectsMalformed(t *testing.T) {
 			name: "a record of an unknown stream after a good one",
 			log:  []byte("\x01\x03hi\n\x07\x05hello"),
 			good: "hi\n",
+		},
+		{
+			name: "a record cut short",
+			log:  []byte("\x01\x03hi\n\x02\x05hel"),
+			good: "hi\nhel",
 		},
 		{
 			name: "a record longer than a log holds",

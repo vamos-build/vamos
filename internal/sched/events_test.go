@@ -410,8 +410,7 @@ func TestRunJobWithoutStore(t *testing.T) {
 // as a command that printed line by line leaves, replays into a job with the default retention whole, so that a
 // watcher that reads the job only once it has ended, as a remote client may, gets every line and no gap.
 func TestJobReplaysALongLogWhole(t *testing.T) {
-	store, err := cache.OpenDirectory(t.TempDir())
-	testenv.Must(t, err)
+	store := cache.NewMemory()
 	log, err := cache.NewLog()
 	testenv.Must(t, err)
 	defer log.Discard()

@@ -125,12 +125,12 @@ func CheckLog(data []byte) error {
 	return ReplayLog(context.Background(), bytes.NewReader(data), io.Discard, io.Discard)
 }
 
-// ReplayChunk bounds the writes that ReplayLog joins records into.
-const ReplayChunk = 64 << 10
+// replayChunk bounds the writes that ReplayLog joins records into.
+const replayChunk = 64 << 10
 
 // ReplayLog writes a log recorded by a LogRecorder to stdout and stderr, in its original order,
 // stopping between records if ctx ends, once the records it has read are written.
-// It joins consecutive records of a stream into writes of up to ReplayChunk bytes, since a log records each write
+// It joins consecutive records of a stream into writes of up to replayChunk bytes, since a log records each write
 // of the target's process, often a line, and each write a replay makes may become an event that an executor keeps for
 // its watchers, which keep only so many; a record longer than that is written as it is read, in writes of its own.
 // A log that isn't whole fails once its good records, and what there is of a record cut short, have been written.
@@ -143,7 +143,10 @@ func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) err
 		if pending.Len() == 0 {
 			return nil
 		}
-		_, err := w.Write(pending.Bytes())
+		n, err := w.Write(pending.Bytes())
+		if err == nil && n < pending.Len() {
+			err = io.ErrShortWrite
+		}
 		pending.Reset()
 		return err
 	}
@@ -167,7 +170,7 @@ func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) err
 		if n > MaxLogSize {
 			return errors.Join(flush(), fmt.Errorf("reading log: a record of %d bytes, more than a log holds", n))
 		}
-		if stream != current || uint64(pending.Len())+n > ReplayChunk {
+		if stream != current || uint64(pending.Len())+n > replayChunk {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -176,7 +179,7 @@ func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) err
 				w = stderr
 			}
 		}
-		if n > ReplayChunk {
+		if n > replayChunk {
 			if _, err := io.CopyN(w, r, int64(n)); err != nil {
 				return fmt.Errorf("reading log: %w", err)
 			}
