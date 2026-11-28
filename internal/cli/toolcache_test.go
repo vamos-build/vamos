@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/vamos-build/vamos/internal/api"
+	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/remote"
 	"github.com/vamos-build/vamos/internal/run"
 
@@ -66,7 +68,8 @@ task(name = "app", base = "scratch", tool_caches = [mount("tool")], steps = [run
 `,
 	})
 	r := vamos(t, fsys, "build", "app", "--coordinator", server.URL, "-C", projectDir)
-	want := "the coordinator at " + server.URL + " runs graph versions [4], not this vamos's, 5"
+	want := fmt.Sprintf("the coordinator at %s runs graph versions [4], not this vamos's, %d",
+		server.URL, graph.Version)
 	if r.err == nil || !strings.Contains(r.err.Error(), want) {
 		t.Errorf("vamos build = %v; want an error with %q", r.err, want)
 	}

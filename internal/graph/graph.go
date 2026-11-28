@@ -23,7 +23,9 @@ import (
 // A field that no key reads and that a graph builds the same without, such as Node.Target, means nothing new,
 // and leaves it as it is.
 // 5: the tool caches of layers and tasks, which an executor of 4 would decode and drop, building without them.
-const Version = 5
+// 6: the environment of each mount, which an executor of 5 would decode and drop,
+// sharing one cache across every environment, and which validation checks is among the mounting node's bases.
+const Version = 6
 
 // Graph is everything a build runs:
 // each target in each configuration it's needed in, in an order where each node comes after the nodes it uses.
@@ -99,7 +101,7 @@ type Layer struct {
 	// as a Dockerfile's ENTRYPOINT does; nil keeps both.
 	Entrypoint *[]string `json:"entrypoint,omitempty"`
 	// ToolCaches are mounted for each of its run() steps, sorted by path.
-	ToolCaches []ToolCache `json:"tool_caches,omitempty"`
+	ToolCaches []Mount `json:"tool_caches,omitempty"`
 }
 
 // Task applies steps to a base, keeps the files that Output selects, if any, and discards its image.
@@ -108,7 +110,7 @@ type Task struct {
 	Steps  []Step  `json:"steps,omitempty"`
 	Output *Output `json:"output,omitempty"`
 	// ToolCaches are mounted for each of its run() steps, sorted by path.
-	ToolCaches []ToolCache `json:"tool_caches,omitempty"`
+	ToolCaches []Mount `json:"tool_caches,omitempty"`
 }
 
 // Output is the files a task keeps.
@@ -225,8 +227,8 @@ func (n *Node) Steps() []Step {
 	return nil
 }
 
-// ToolCaches returns the tool caches that the layer or task n mounts.
-func (n *Node) ToolCaches() []ToolCache {
+// Mounts returns the mounts of the tool caches that the layer or task n mounts, sorted by path.
+func (n *Node) Mounts() []Mount {
 	switch {
 	case n.Layer != nil:
 		return n.Layer.ToolCaches
@@ -234,6 +236,20 @@ func (n *Node) ToolCaches() []ToolCache {
 		return n.Task.ToolCaches
 	}
 	return nil
+}
+
+// ToolCaches returns the tool caches that the layer or task n mounts, sorted by path, without their environments, as
+// an action's key covers them.
+func (n *Node) ToolCaches() []ToolCache {
+	mounts := n.Mounts()
+	if len(mounts) == 0 {
+		return nil
+	}
+	caches := make([]ToolCache, len(mounts))
+	for i, m := range mounts {
+		caches[i] = m.ToolCache
+	}
+	return caches
 }
 
 // Platform returns the platform of the pull or layer n, or "" if n is neither.
@@ -299,6 +315,9 @@ func (g *Graph) Validate() error {
 		if err := g.validateNode(Ref(i)); err != nil {
 			return fmt.Errorf("invalid build graph: node %d (%s): %w", i, g.Nodes[i].Desc, err)
 		}
+	}
+	if err := g.checkEnvironments(); err != nil {
+		return fmt.Errorf("invalid build graph: %w", err)
 	}
 	if len(g.Roots) == 0 {
 		return errors.New("invalid build graph: it has no roots")
@@ -411,7 +430,7 @@ func (g *Graph) validateNode(ref Ref) error {
 		if err := g.checkSteps(ref, l.Steps); err != nil {
 			return err
 		}
-		return checkToolCaches(l.ToolCaches, l.Steps)
+		return checkToolCaches(ref, l.ToolCaches, l.Steps)
 
 	case n.Task != nil:
 		t := n.Task
@@ -436,7 +455,7 @@ func (g *Graph) validateNode(ref Ref) error {
 		if err := g.checkSteps(ref, t.Steps); err != nil {
 			return err
 		}
-		return checkToolCaches(t.ToolCaches, t.Steps)
+		return checkToolCaches(ref, t.ToolCaches, t.Steps)
 	}
 
 	if len(n.Index.Manifests) == 0 {

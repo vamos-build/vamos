@@ -501,7 +501,7 @@ func (l *Local) run(ctx context.Context, req api.GraphRequest, ev sched.Events) 
 // name that load would have accepted chooses a workspace's persistent caches. The request comes from a client, not
 // from load: an API client, or an older one, can send any name, or none.
 func checkWorkspaceFor(g *graph.Graph, workspace string, noToolCaches bool) error {
-	if !slices.ContainsFunc(g.Nodes, func(n graph.Node) bool { return len(n.ToolCaches()) > 0 }) {
+	if !slices.ContainsFunc(g.Nodes, func(n graph.Node) bool { return len(n.Mounts()) > 0 }) {
 		return nil
 	}
 	if workspace == "" {

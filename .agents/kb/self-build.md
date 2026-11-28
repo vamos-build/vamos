@@ -19,27 +19,25 @@ Fedora's Go with the gpgme and btrfs headers that the default build tags need,
 `containers-common` for the image policy that the push and publish tests read,
 and golangci-lint and govulncheck at the [devcontainer](../../.devcontainer/Dockerfile)'s versions.
 `markdown` runs in `markdown-tools` instead, Fedora's Node.js with markdownlint-cli2 at the devcontainer's version,
-so that Node.js stays out of the environment that names the Go checks' cache.
+so that a change to Node.js never rebuilds `check-tools`.
 
 The workspace is named `build.vamos` in [WORKSPACE](../../WORKSPACE),
 so that `build`, `lint`, `vulnerabilities` and `test` can mount
 the [tool cache](../../docs/user/reference/build/tool-cache.md) `go-build` at `/cache/go-build`
 and keep Go's build cache, and golangci-lint's, between builds:
 a check after a one-file change takes seconds, where it used to compile everything.
-The Go commands run through `go()` in `BUILD`, which sets `GOCACHE` and `GOLANGCI_LINT_CACHE` beneath the mount,
-in a directory named by a digest of the image's installed packages, by rpm and dpkg,
-and of what `/usr/local` holds of tools, such as golangci-lint, and C headers, libraries and pkg-config files,
-in `bin`, `include`, `lib`, `lib64` and `share/pkgconfig`,
-since Go's build cache misses a change to the C libraries and headers that cgo uses;
-a base that lists no packages, or whose environment can't be read, fails the step rather than choose a cache.
-The digest misses a package's file changed in place without a new package version,
-a file elsewhere than those directories, a change in where a link outside them leads,
-and compiler settings such as `CPATH` and `PKG_CONFIG_PATH`:
-after a base makes such a change, a standalone `vamos prune` clears the cache it would otherwise reuse.
+Each sets `GOCACHE` and `GOLANGCI_LINT_CACHE` beneath the mount with `build_env()`,
+and names its environment, the image that installs Go and the C headers and libraries cgo uses:
+`golang` for `build`, which adds its source in its own steps,
+and `check-tools` for the checks, below `check-source`, which adds theirs.
+Vamos keeps the cache apart for each image ID of that environment,
+since Go's build cache misses a change to the C libraries and headers that cgo uses:
+a rebuilt `check-tools` whose image ID, which covers every file in it, hasn't used the cache starts it empty,
+one that returns to an earlier image ID finds what that left, and a source edit keeps it.
 `test` passes `-count=1`, since `go test` would reuse a cached result for files whose size and time didn't change,
 and Vamos gives every file it adds the same time.
 `vamos build lint --no-tool-caches --rebuild` checks from an empty cache.
-A cache of an environment that changed, as a rebuilt `check-tools` may, is left beside the new one
+The cache of an environment that changed, as a rebuilt `check-tools`'s, is left beside the new one
 until a standalone `vamos prune` clears them all; a local coordinator's prune leaves them.
 
 These commands run in the devcontainer, whose `BUILDAH_ISOLATION=chroot` tool caches need:

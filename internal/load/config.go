@@ -897,6 +897,9 @@ func (w *workspace) configure(roots []confLabel) (*graph.Graph, map[graph.Ref]*f
 			return nil, nil, err
 		}
 	}
+	if err := cr.bindEnvironments(); err != nil {
+		return nil, nil, err
+	}
 	l := &lowering{
 		w:     w,
 		cr:    cr,
@@ -975,9 +978,10 @@ func (l *lowering) image(cl confLabel) (graph.Ref, error) {
 			}
 		}
 		n.Target = l.w.targetIdentity(cl)
+		mounts := l.mounts(s)
 		if s.task {
 			n.Desc = l.w.describe("task", cl)
-			n.Task = &graph.Task{Base: base, Steps: steps, ToolCaches: s.mounts}
+			n.Task = &graph.Task{Base: base, Steps: steps, ToolCaches: mounts}
 			if s.output != nil {
 				n.Task.Output = &graph.Output{Source: s.source, Selection: s.output.sel}
 			}
@@ -986,13 +990,30 @@ func (l *lowering) image(cl confLabel) (graph.Ref, error) {
 			platform := cl.cfg.platform.String() // its base's too, as configuring it checks
 			n.Layer = &graph.Layer{
 				Base: base, Platform: platform, Steps: steps, Command: s.command, Entrypoint: s.entrypoint,
-				ToolCaches: s.mounts,
+				ToolCaches: mounts,
 			}
 		}
 	}
 	ref := l.add(n)
 	l.refs[cl] = ref
 	return ref, nil
+}
+
+// mounts returns the mounts of the configured target s, each environment the node of the target it is bound to, which
+// is among s's bases, so lowered already, or none for s's base.
+func (l *lowering) mounts(s *targetSpec) []graph.Mount {
+	if len(s.mounts) == 0 {
+		return nil
+	}
+	mounts := make([]graph.Mount, len(s.mounts))
+	for i, m := range s.mounts {
+		mounts[i].ToolCache = m.ToolCache
+		if s.envs != nil && s.envs[i].label != "" {
+			ref := l.refs[s.envs[i]]
+			mounts[i].Environment = &ref
+		}
+	}
+	return mounts
 }
 
 // set returns the node whose files set is: a glob's, adding it if it isn't yet, or a task's.

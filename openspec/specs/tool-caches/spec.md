@@ -20,7 +20,7 @@ workspace.
 
 - **GIVEN** a workspace named `com.acme.shop` whose `tools` package declares
   `tool_cache(name = "go-build", path = "/cache/go-build")`
-- **AND** a task `api` in package `api` and a task `cli` in package `cli`, each with
+- **AND** a task `api` in package `api` and a task `cli` in package `cli`, each based on `busybox` and with
   `tool_caches = [mount("//tools:go-build")]`
 - **WHEN** I build `//api:api` and then `//cli:cli`
 - **THEN** both succeed and `cli`'s step sees what `api`'s step wrote to the cache
@@ -40,10 +40,12 @@ workspace.
 ### Requirement: A task or layer mounts caches for its run steps
 
 `task` and `layer` SHALL take `tool_caches`, a list of `mount(label)` values, each naming a `tool_cache` rule and
-optionally giving `path` to mount it somewhere other than the cache's own path; `path = None` SHALL be taken as not
-giving it. Each cache SHALL be mounted for every `run()` step of the target and no `add()` step; loading refuses a
-target with caches and no `run()` step (see "Loading refuses a cache path that conflicts"). vamos SHALL set no
-variable naming a mounted cache.
+optionally giving `path` to mount it somewhere other than the cache's own path, and `environment` to name, by a label
+resolved as the cache's own label is, though checked more strictly (see "A malformed environment is a bad mount()
+argument"), the target whose image the cache is kept apart for (see "A cache is kept apart for each environment"); `path
+= None` and `environment = None` SHALL be taken as not giving them. Each cache SHALL be mounted for every `run()` step
+of the target and no `add()` step; loading refuses a target with caches and no `run()` step (see "Loading refuses a
+cache path that conflicts"). vamos SHALL set no variable naming a mounted cache.
 
 #### Scenario: A later build sees what an earlier one left
 
@@ -56,9 +58,9 @@ variable naming a mounted cache.
 #### Scenario: A mount overrides the cache's path
 
 - **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/a")`
-- **AND** a task `writer` with `tool_caches = [mount("tool")]`, whose step writes `/a/marker`
-- **AND** a task `reader` with `tool_caches = [mount("tool", path = "/b")]`, whose step reads `/b/marker`
-  and checks that `/a` does not exist
+- **AND** a task `writer`, based on `busybox`, with `tool_caches = [mount("tool")]`, whose step writes `/a/marker`
+- **AND** a task `reader`, based on `busybox`, with `tool_caches = [mount("tool", path = "/b")]`, whose step reads
+  `/b/marker` and checks that `/a` does not exist
 - **WHEN** I build `writer` and then `reader`
 - **THEN** both succeed
 
@@ -71,10 +73,11 @@ variable naming a mounted cache.
 
 ### Requirement: A tool cache is mounted, never built
 
-A `tool_cache` rule SHALL be no target: every command that takes a target SHALL refuse its label, and a `base`,
-`dep()`, `add()` or publication check that names it SHALL fail, each saying that a tool cache is mounted with
-`mount()`. A name that a BUILD file doesn't declare SHALL fail suggesting only tool caches to `mount()`, and only
-targets elsewhere.
+A `tool_cache` rule SHALL be no target: every command that takes a target SHALL refuse its label, and a `base`, `dep()`,
+`add()`, publication check, or, as a build loads, a mount's `environment` in a package it has loaded, that names it
+SHALL fail, each saying that a tool cache is mounted with `mount()`. A name that a BUILD file doesn't declare SHALL fail
+as the loader fails on one, suggesting, when it has a suggestion, only tool caches to a mount's label, and only targets
+elsewhere, a mount's `environment` in a package the build has loaded included.
 
 #### Scenario: Building a tool cache
 
@@ -121,14 +124,15 @@ targets elsewhere.
 ### Requirement: What a cache holds is outside every key
 
 A cache's contents, whether it holds anything, where the executor keeps it and the workspace's name SHALL NOT be part of
-any action's key. The path each cache is mounted at, whether the cache's or the mount's, the cache's label, and its
-owner and group SHALL be. Adding, removing or moving a target's mount SHALL change its key, so that the target runs
-unless a result for that key is already cached.
+any action's key. A mount's `environment`, and the environment image a cache is kept apart for, SHALL add nothing to the
+key; the base image is part of it as before. The path each cache is mounted at, whether the cache's or the mount's, the
+cache's label, and its owner and group SHALL be. Adding, removing or moving a target's mount SHALL change its key, so
+that the target runs unless a result for that key is already cached.
 
 #### Scenario: A changed cache does not cost a hit
 
-- **GIVEN** a workspace named `com.acme.shop` whose task `build` mounts a cache and has built
-- **AND** another task, mounting the same cache, has since written to it
+- **GIVEN** a workspace named `com.acme.shop` whose task `build`, based on `busybox`, mounts a cache and has built
+- **AND** another task, based on `busybox` and mounting the same cache, has since written to it
 - **WHEN** I build `build` again
 - **THEN** it succeeds and `build` was reused
 
@@ -147,6 +151,15 @@ unless a result for that key is already cached.
 - **AND** I build `build` again
 - **THEN** it succeeds and `build` was reused
 
+#### Scenario: Naming a mount's environment keeps the hit
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, a layer
+  `tools`, and a layer `source` based on `tools` that adds a file, whose task `build`, based on `source`, has
+  `tool_caches = [mount("tool")]` and has built
+- **WHEN** the BUILD file is changed to `tool_caches = [mount("tool", environment = "tools")]`
+- **AND** I build `build` again
+- **THEN** it succeeds and `build` was reused
+
 #### Scenario: Renaming the workspace reuses results
 
 - **GIVEN** a workspace named `com.acme.first` whose task `build` mounts a cache and has built,
@@ -160,8 +173,8 @@ unless a result for that key is already cached.
 Every executor SHALL mount a directory at each of a target's cache paths, but MAY give any cache empty, and a build
 SHALL succeed either way. A coordinator's workers SHALL give every cache empty. The local executor of a standalone
 build, one not serving `vamos coordinator --local`, SHALL give each attempt it starts the workspace's cache as earlier
-builds with the same owner, group and ID mappings left it since the last standalone prune, unless the build passes
-`--no-tool-caches`.
+builds with the same owner, group, ID mappings and environment image left it since the last standalone prune, unless
+the build passes `--no-tool-caches`.
 
 #### Scenario: A remote build gives every cache empty
 
@@ -191,8 +204,9 @@ warm cache MAY still be reused.
 #### Scenario: A clean rebuild reuses a dependency built warm
 
 - **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and whose
-  layer `deps` and task `app`, built on `deps`, each mount it; `deps`'s step writes `/cache/deps`, and `app`'s lists
-  `/cache` and writes `/cache/app`; and that has built `app`
+  layer `deps`, based on `busybox`, and task `app`, built on `deps`, each mount it, `app` with
+  `environment = "busybox"`; `deps`'s step writes `/cache/deps`, and `app`'s lists `/cache` and writes `/cache/app`;
+  and that has built `app`, whose step then listed `deps`
 - **WHEN** I build `app` with `--no-tool-caches --rebuild`
 - **THEN** `deps` was reused and `app` ran, and `app`'s step listed nothing in `/cache`
 
@@ -205,8 +219,9 @@ warm cache MAY still be reused.
 
 #### Scenario: A clean build gives each target its own empty cache
 
-- **GIVEN** a workspace named `com.acme.shop` whose layer `first` mounts a cache at `/cache` and writes `/cache/marker`,
-  and whose task `second`, based on `first`, mounts the same cache at `/cache` and lists it
+- **GIVEN** a workspace named `com.acme.shop` whose layer `first`, based on `busybox`, mounts a cache at `/cache` and
+  writes `/cache/marker`, and whose task `second`, based on `first`, mounts the same cache at `/cache` with
+  `environment = "busybox"` and lists it
 - **WHEN** I build `second` with `--no-tool-caches`
 - **THEN** `first` and `second` ran, and `second`'s step lists nothing in `/cache`
 
@@ -439,15 +454,16 @@ allowed.
 
 ### Requirement: A cache belongs to its workspace
 
-Each cache SHALL be identified by the name of its workspace and its label, and kept apart for each owner and group, as
-"A cache is kept apart for each owner and group" requires. No attempt SHALL be given the cache of a workspace named
-differently from the one whose job started it, though a result, or a running attempt, is shared as any other, and a
-cache whose label differs SHALL start empty.
+Each cache SHALL be identified by the name of its workspace and its label, and kept apart for each owner and group and
+for each environment image, as "A cache is kept apart for each owner and group" and "A cache is kept apart for each
+environment" require. No attempt SHALL be given the cache of a workspace named differently from the one whose job
+started it, though a result, or a running attempt, is shared as any other, and a cache whose label differs SHALL start
+empty.
 
 #### Scenario: Two workspaces with the same label keep separate caches
 
-- **GIVEN** a workspace named `com.acme.first` and one named `com.acme.second`, each declaring
-  `tool_cache(name = "tool", path = "/cache")` and a task `probe` that mounts it, lists `/cache` and writes a file
+- **GIVEN** a workspace named `com.acme.first` and one named `com.acme.second`, each declaring `tool_cache(name =
+  "tool", path = "/cache")` and a task `probe`, based on `busybox`, that mounts it, lists `/cache` and writes a file
   named by a parameter
 - **WHEN** I build `probe` in the first with the parameter `one`, and then in the second with `two`
 - **THEN** the second build's step lists nothing in `/cache`
@@ -667,17 +683,16 @@ it.
 #### Scenario: Changing a cache's owner gives it empty
 
 - **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a task
-  `probe` whose step lists `/cache` and makes a directory there named by a parameter, and that has built `probe`
-  with the parameter `one`
-- **WHEN** the BUILD file is changed to give the cache `owner = "1000"` and `group = "1000"`, and `probe`'s image
-  to run as user 1000
+  `probe`, whose image runs as root, whose step lists `/cache` and makes a directory there named by a parameter, and
+  that has built `probe` with the parameter `one`
+- **WHEN** the BUILD file is changed to give the cache `owner = "1000"` and `group = "1000"`
 - **AND** I build `probe` with the parameter `two`
 - **THEN** it succeeds and the step lists nothing in `/cache`
 
 #### Scenario: Changing a cache's owner back finds what it held
 
 - **GIVEN** the build of the scenario "Changing a cache's owner gives it empty"
-- **WHEN** the BUILD file is changed back to give the cache no owner, and `probe`'s image to run as root
+- **WHEN** the BUILD file is changed back to give the cache no owner
 - **AND** I build `probe` with the parameter `three`
 - **THEN** it succeeds and the step lists `one` and not `two`
 
@@ -710,14 +725,245 @@ builds that share its store, nor delete what an earlier standalone prune left to
 
 ### Requirement: Provenance records the caches an attempt mounted
 
-A result's provenance SHALL record the label of each cache its attempt mounted and whether the executor gave it empty,
-meaning that the attempt mounted an empty directory of its own rather than the workspace's cache, as under
-`--no-tool-caches`, on a worker and under `vamos coordinator --local`. A workspace's cache
-created for the attempt SHALL be recorded as not given empty. This record SHALL be outside the key, as the rest of
+A result's provenance SHALL record the label of each cache its attempt mounted, whether the executor gave it empty, and,
+for a workspace's cache, the image ID of the environment it was kept apart for, as a canonical `sha256:` digest, or
+`scratch/` followed by the normalized platform for a target on scratch. Given empty means that the attempt mounted an
+empty directory of its own rather than the workspace's cache, as under `--no-tool-caches`, on a worker and under `vamos
+coordinator --local`; such a cache SHALL be recorded with no environment. A workspace's cache created for the attempt
+SHALL be recorded as not given empty. The action record SHALL keep the provenance of the attempt that made it, so a job
+that joins an attempt, or reuses a result, SHALL see the provenance of the attempt that made it, so a result made before
+environments were recorded SHALL keep its provenance without one. This record SHALL be outside the key, as the rest of
 provenance is.
 
 #### Scenario: A clean build's provenance
 
-- **GIVEN** a workspace named `com.acme.shop` whose task `build` mounts `//tools:go-build`
+- **GIVEN** a workspace named `com.acme.shop` whose `tools` package declares
+  `tool_cache(name = "go-build", path = "/cache/go-build")`, and whose task `build`, based on `busybox`, mounts
+  `//tools:go-build` and has a `run()` step
 - **WHEN** I build `build` with `--no-tool-caches`
-- **THEN** its result's provenance records `//tools:go-build` as given empty
+- **THEN** its result's provenance records `//tools:go-build` as given empty, with no environment
+
+#### Scenario: Provenance names the environment's image
+
+- **GIVEN** a workspace named `com.acme.shop` whose `tools` package declares `tool_cache(name = "go-build", path =
+  "/cache/go-build")` and a layer `tools`, which is built, and whose task `build`, based on a layer based on
+  `//tools:tools`, has `tool_caches = [mount("//tools:go-build", environment = "//tools:tools")]`
+- **WHEN** I build `build`
+- **THEN** its result's provenance records `//tools:go-build` with the image ID of `//tools:tools`, as a `sha256:`
+  digest
+
+### Requirement: A cache is kept apart for each environment
+
+When an attempt it starts mounts a workspace's cache, a standalone local executor SHALL give each mount the cache kept
+apart for that mount's environment image: the image of the target its `environment` names, the nearest configuration of
+it among the mounting target's bases, never the target itself, or else the mounting target's base image. An environment
+image that has not used a cache SHALL find it empty, and one that used it before SHALL find what it left.
+
+#### Scenario: Targets on different bases keep apart
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, two layers
+  `alpha` and `beta` of different images, and tasks `on-alpha` based on `alpha` and `on-beta` based on `beta`, each
+  with `tool_caches = [mount("tool")]`, whose step lists `/cache` and writes a file there named by a parameter
+- **WHEN** I build `on-alpha` with the parameter `one`, then `on-beta` with `two`, then `on-alpha` with `three`
+- **THEN** `on-beta`'s step lists nothing, and the last build's step lists `one` and not `two`
+
+#### Scenario: A source change keeps a named environment's cache
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, a layer
+  `tools`, a layer `source` based on `tools` that adds a glob of the project's files, and a task `probe` based on
+  `source` with `tool_caches = [mount("tool", environment = "tools")]`, whose step lists `/cache` and writes a file
+  there named by a parameter, and that has built `probe` with the parameter `one`
+- **WHEN** a file the glob selects is changed
+- **AND** I build `probe` with the parameter `two`
+- **THEN** the step lists the file `one`
+
+#### Scenario: A source change in the base gives the default environment's cache empty
+
+- **GIVEN** the workspace of the scenario "A source change keeps a named environment's cache", but with `probe`'s
+  `tool_caches = [mount("tool")]`, and that has built `probe` with the parameter `one`
+- **WHEN** a file the glob selects is changed
+- **AND** I build `probe` with the parameter `two`
+- **THEN** the step lists nothing in `/cache`
+
+#### Scenario: A changed environment gives the cache empty
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and whose
+  task `probe`, based on a layer `source` based on a layer `tools`, mounts it with `environment = "tools"`, lists it
+  and writes a file there named by a parameter, and that has built `probe` with the parameter `one`
+- **WHEN** the BUILD file is changed to add a step to `tools` that writes a file into its image
+- **AND** I build `probe` with the parameter `two`
+- **THEN** the step lists nothing in `/cache`
+
+#### Scenario: A pull names the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, a pull
+  `base`, a layer `deps` based on it, and a task `probe` based on `deps` with
+  `tool_caches = [mount("tool", environment = "base")]`, whose step lists `/cache` and writes a file there named by a
+  parameter, and that has built `probe` with the parameter `one`
+- **WHEN** the BUILD file is changed to add a step to `deps`
+- **AND** I build `probe` with the parameter `two`
+- **THEN** the step lists the file `one`
+
+### Requirement: Loading refuses an environment outside the target's bases
+
+A build SHALL refuse, as it loads, a mount whose `environment` names anything but a pull or layer among the mounting
+target's bases, so never `scratch`, naming the target, the mount and the environment. In a loaded package, a tool cache
+SHALL be refused as elsewhere, and an undeclared name as the loader refuses one, with its suggestion if it has one; a
+label in an unloaded package whose BUILD file is found without error SHALL be refused as outside the bases.
+
+#### Scenario: An environment that is no base
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, layers
+  `tools` and `other`, and a task `app` based on `tools` with `tool_caches = [mount("tool", environment = "other")]`
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `other`, and saying that a mount's environment is
+  the target's base or one of its bases
+
+#### Scenario: A task as the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, whose task
+  `gen` is added by a layer `tools`, and whose task `app`, based on `tools`, has
+  `tool_caches = [mount("tool", environment = "gen")]`
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `gen`, and saying that a mount's environment is the
+  target's base or one of its bases
+
+#### Scenario: Scratch as the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a task
+  `app`, based on a layer `tools` based on `scratch`, with `tool_caches = [mount("tool", environment = "scratch")]`
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `scratch`, and saying that `scratch` is never an
+  environment, which names a pull or layer in the target's base chain
+
+#### Scenario: Scratch as the environment of a target on scratch
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a layer
+  `tools`, based on `scratch`, with `tool_caches = [mount("tool", environment = "scratch")]` and a `run()` step
+- **WHEN** I build `tools`
+- **THEN** it fails before anything runs, naming `tools`, `tool` and `scratch`, and saying that `scratch` is never an
+  environment
+
+#### Scenario: A tool cache as the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a task
+  `app`, based on a layer `tools`, with `tool_caches = [mount("tool", environment = "tool")]`
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app` and the mount of `tool`, and naming `tool` as the environment,
+  saying that a tool cache is mounted with `mount()`
+
+#### Scenario: A misspelled target in another loaded package
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, whose
+  `check` package declares a layer `tools` based on `busybox`, and whose task `app`, based on `//check:tools`, has
+  `tool_caches = [mount("tool", environment = "//check:tols")]` and a `run()` step
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `//check:tols`, and asking whether `tools` was meant
+
+#### Scenario: A layer naming its own label
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a layer
+  `tools`, based on `busybox`, with `tool_caches = [mount("tool", environment = "tools")]` and a `run()` step
+- **WHEN** I build `tools`
+- **THEN** it fails before anything runs, naming `tools`, `tool` and `tools` as the environment, and saying that a
+  mount's environment is the target's base or one of its bases
+
+#### Scenario: A misspelled environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and whose
+  task `app`, based on a layer `tools`, has `tool_caches = [mount("tool", environment = "tols")]`
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `tols`, and asking whether `tools` was meant
+
+### Requirement: An environment in no package is refused as such
+
+A build SHALL refuse, as it loads, a mount whose `environment` label names a package that has no BUILD file, by the
+rules that find a package's BUILD file, saying that the label names no package rather than that it is outside the bases.
+Any other failure to find that package's BUILD file SHALL fail the build with the loader's own error for it.
+
+#### Scenario: A misspelled package as the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, whose `check`
+  package declares a layer `check-tools` based on `busybox`, and whose task `app`, based on `//check:check-tools`, has
+  `tool_caches = [mount("tool", environment = "//chek:check-tools")]` and a `run()` step, and no `chek` directory
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs, naming `app`, `tool` and `//chek:check-tools`, and saying that it names no
+  package
+
+#### Scenario: A package with both BUILD files as the environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, whose
+  directory `x` holds both `BUILD` and `BUILD.vms` and that nothing else loads, and whose task `app`, based on a layer
+  `tools` based on `busybox`, has `tool_caches = [mount("tool", environment = "//x:tools")]` and a `run()` step
+- **WHEN** I build `app`
+- **THEN** it fails before anything runs with the loader's error for package `//x`
+
+### Requirement: An update passes over environments
+
+`vamos update` SHALL NOT fail, nor keep or drop a pin, for an `environment` that is bare `scratch` in a BUILD file, or a
+well-formed label that is missing, a tool cache, outside the bases, or in a package whose BUILD file the loader fails to
+find.
+
+#### Scenario: An update passes over a bad environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, a pull `base`
+  that its BUILD files use, and a task `app`, based on a layer `tools`, with
+  `tool_caches = [mount("tool", environment = "tols")]`, and whose `vamos.lock` pins `base` and a pull the BUILD files
+  no longer use
+- **WHEN** I run `vamos update`
+- **THEN** it succeeds, keeping the pin of `base`, or bringing it up to date, and removing the other
+
+### Requirement: A malformed environment is a bad mount() argument
+
+A malformed `environment` label SHALL be treated as a bad `mount()` argument like any other: in a literal mount list of
+a target that discovery finds in its initial scan or reaches by a static edge it SHALL fail the update, and anywhere
+else that mount lists are resolved, such as a list a function of `ctx` returns or a target found only through a computed
+edge, even beside one a static edge reaches, it SHALL leave pin discovery uncertain, so that the update keeps the pins
+it can't confirm.
+
+#### Scenario: An update fails on a malformed literal environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a task
+  `app`, based on a layer `tools`, with `tool_caches = [mount("tool", environment = ":")]`
+- **WHEN** I run `vamos update`
+- **THEN** it fails naming the call and the malformed label `:`
+
+### Requirement: A .star mount checks its environment as the module loads
+
+A `mount()` call made as a top-level `.star` module loads SHALL check its `environment` label's syntax then, so a
+malformed one, bare `scratch` included, makes loading the module fail, wherever the mount is used. A build SHALL fail on
+it; `vamos update` SHALL fail when its initial scan or strict discovery loads the module, and leave pin discovery
+uncertain when only its later sweep does.
+
+#### Scenario: An update loads a module with a malformed environment
+
+- **GIVEN** a workspace named `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, whose root
+  BUILD file loads a `.star` module defining `bad = mount("//:tool", environment = "scratch")`, and whose task `app`
+  has `tool_caches = lambda ctx: [bad]`
+- **WHEN** I run `vamos update`
+- **THEN** it fails naming the module's call and the `environment` argument
+
+#### Scenario: An update reaches such a module only through a computed edge
+
+- **GIVEN** the module of the scenario "An update loads a module with a malformed environment", loaded only by a
+  hidden package that a target reaches through `base = lambda ctx: "//.hidden:tools"`, and a `vamos.lock` that pins
+  a pull the BUILD files no longer use
+- **WHEN** I run `vamos update`
+- **THEN** it succeeds and keeps that pin
+
+### Requirement: Targets on scratch are kept apart by platform
+
+A target on `scratch`, whose environment is `scratch` by default, SHALL, when it mounts a workspace's cache, find it
+kept apart for each platform, in its normalized `os/arch[/variant]` form: a layer's image platform, emulated or not, and
+a task's run platform, the platform of the executor that runs it, so scratch tasks share one cache for each executor
+platform whatever they add.
+
+#### Scenario: Scratch layers for two platforms
+
+- **GIVEN** a machine that emulates another platform than its own, or skipped otherwise, and a workspace named
+  `com.acme.shop` that declares `tool_cache(name = "tool", path = "/cache")`, and a layer `tools` based on `scratch`
+  that adds a static shell for each platform, mounts the cache, lists `/cache` and writes a file there named by a
+  parameter
+- **WHEN** I build `tools` for this machine's platform with the parameter `one`, then for the emulated one with `two`,
+  then for this machine's with `three`
+- **THEN** the second build's step lists nothing in `/cache`, and the third lists `one` and not `two`

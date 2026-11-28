@@ -17,6 +17,7 @@ import (
 	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/tracing"
 
+	"github.com/containerd/platforms"
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/docker/reference"
 )
@@ -68,6 +69,13 @@ type Request struct {
 	Workspace string `json:"workspace,omitempty"`
 	// NoToolCaches asks the Runner to give the attempt empty tool caches of its own, as Options.NoToolCaches says.
 	NoToolCaches bool `json:"no_tool_caches,omitempty"`
+	// CacheEnvironments names, by the label of each tool cache the action mounts, the environment the Runner keeps
+	// the workspace's cache apart for: the image ID, as hex, of the node the mount names, or of the action's base,
+	// or on Scratch, "scratch/" and the platform the steps run for, normalized, a layer's image platform or a task's
+	// run platform. Like Workspace, it is no part of the key, so a job that joins an attempt, or reuses its result,
+	// gets the caches that the attempt's own job chose. It is never encoded, since only a Runner in the job's
+	// process keeps a workspace's caches, and every other gives each cache empty.
+	CacheEnvironments map[string]string `json:"-"`
 }
 
 // ImagePlatform returns the platform of the image the action's run() steps run in: Platform, or for an action on
@@ -844,6 +852,7 @@ func (s *Scheduler) prepareTarget(ref graph.Ref, why string, regenerating bool) 
 		NoToolCaches: s.opts.NoToolCaches,
 	}
 	req.RunPlatform = s.runPlatform(req.ImagePlatform())
+	req.CacheEnvironments = s.cacheEnvironments(n, &req)
 	// The refusal is made here, since it names the platforms native now, which only the walk reads.
 	var refused error
 	if platform := s.emulates(&req); platform != "" {
@@ -856,6 +865,45 @@ func (s *Scheduler) prepareTarget(ref graph.Ref, why string, regenerating bool) 
 		result, err := s.runCached(ctx, ref, req, base, why, forced, regenerating, refused, &open)
 		return completion{ref: ref, result: result, err: err, span: open}
 	}
+}
+
+// cacheEnvironments returns the environment of each tool cache that the layer or task n mounts, by label,
+// as Request.CacheEnvironments describes it, from n's mounts, the list that inputs projects into req's Action:
+// the image of the node a mount names, which is among n's bases and so ready, or else of n's base.
+// It returns nil if n mounts none.
+func (s *Scheduler) cacheEnvironments(n *graph.Node, req *Request) map[string]string {
+	mounts := n.Mounts()
+	if len(mounts) == 0 {
+		return nil
+	}
+	envs := make(map[string]string, len(mounts))
+	for _, m := range mounts {
+		switch {
+		case m.Environment != nil:
+			envs[m.Label] = s.images[*m.Environment].id
+		case req.Action.Base != Scratch:
+			envs[m.Label] = req.Action.Base
+		default:
+			// Scratch has no image to tell targets apart by, only the platform their steps run for: a layer's image's,
+			// as the key has it, emulated or not, or a task's, which the key leaves out, the executor's.
+			platform := req.Action.Platform
+			if n.Task != nil {
+				platform = req.RunPlatform
+			}
+			envs[m.Label] = "scratch/" + normalPlatform(platform)
+		}
+	}
+	return envs
+}
+
+// normalPlatform returns platform in its normalized form, as linux/arm64 for linux/arm64/v8, or as it is if it can't
+// be parsed, which a validated graph's never is.
+func normalPlatform(platform string) string {
+	p, err := graph.ParsePlatform(platform)
+	if err != nil {
+		return platform
+	}
+	return platforms.Format(p)
 }
 
 // runPlatform returns the platform that an action whose image is for platform runs on: that one, if commands run

@@ -174,21 +174,22 @@ func TestPersistentToolCacheLayout(t *testing.T) {
 	root := t.TempDir()
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
-	first := &toolCacheMount{Path: "/cache", Label: "//tools:go-build"}
+	image := strings.Repeat("ab", 32)
+	first := &toolCacheMount{Path: "/cache", Label: "//tools:go-build", environment: image}
 	dir, err := persistentToolCache(root, "com.acme.shop", first, "host")
 	testenv.Must(t, err)
 	labelDir := filepath.Join(root, digestName("com.acme.shop"), digestName("//tools:go-build"))
-	if want := filepath.Join(labelDir, "0-0-host", "data"); dir != want {
+	if want := filepath.Join(labelDir, "0-0-host-"+image, "data"); dir != want {
 		t.Errorf("the cache is at %s; want %s", dir, want)
 	}
 	if data, err := os.ReadFile(filepath.Join(labelDir, "label")); err != nil || string(data) != "//tools:go-build\n" {
 		t.Errorf("the label's file holds %q, %v; want the label", data, err)
 	}
 	second := &toolCacheMount{Path: "/cache", Label: "//tools:go-build", Owner: 1000, Group: 1001, hostUID: 1000,
-		hostGID: 1001}
+		hostGID: 1001, environment: image}
 	other, err := persistentToolCache(root, "com.acme.shop", second, "host")
 	testenv.Must(t, err)
-	if want := filepath.Join(labelDir, "1000-1001-host", "data"); other != want {
+	if want := filepath.Join(labelDir, "1000-1001-host-"+image, "data"); other != want {
 		t.Errorf("the second owner's cache is at %s; want %s", other, want)
 	}
 	for _, d := range []string{dir, other} {
@@ -205,7 +206,8 @@ func TestPersistentToolCacheLayout(t *testing.T) {
 		}
 	}
 	// Two owners that two stores' mappings put on one host ID keep apart, by the rule's IDs.
-	mapped := &toolCacheMount{Path: "/cache", Label: "//tools:go-build", hostUID: 1000, hostGID: 1001}
+	mapped := &toolCacheMount{Path: "/cache", Label: "//tools:go-build", hostUID: 1000, hostGID: 1001,
+		environment: image}
 	apart, err := persistentToolCache(root, "com.acme.shop", mapped, "mapped")
 	testenv.Must(t, err)
 	if apart == other {
@@ -223,7 +225,7 @@ func TestPersistentToolCacheRace(t *testing.T) {
 	for i := range dirs {
 		wg.Go(func() {
 			m := &toolCacheMount{Path: "/cache", Label: "//:tool",
-				hostUID: uint32(os.Getuid()), hostGID: uint32(os.Getgid())}
+				hostUID: uint32(os.Getuid()), hostGID: uint32(os.Getgid()), environment: "scratch/linux/amd64"}
 			dirs[i], errs[i] = persistentToolCache(root, "com.acme.shop", m, "host")
 		})
 	}
@@ -688,7 +690,8 @@ func TestToolCacheWorkspaceName(t *testing.T) {
 			st.runner = r
 			req := sched.Request{Action: &sched.Action{Kind: sched.KindTask, ToolCaches: []graph.ToolCache{
 				{Path: "/cache", Label: "//:tool"},
-			}}, Workspace: tc.workspace, NoToolCaches: tc.noToolCaches}
+			}}, Workspace: tc.workspace, NoToolCaches: tc.noToolCaches,
+				CacheEnvironments: map[string]string{"//:tool": "scratch/linux/amd64"}}
 			err := r.openToolCaches(st, req)
 			if tc.want == "" {
 				testenv.Must(t, err)
@@ -701,6 +704,88 @@ func TestToolCacheWorkspaceName(t *testing.T) {
 				t.Errorf("openToolCaches = %v; want an error with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestPersistentToolCacheEnvironments checks that a workspace's cache is kept apart for each environment its request
+// names: two images, and scratch targets of two platforms, each choose a directory of their own, one environment
+// always the same, and each mount the one its own label names, whatever order the mounts are in; and that an attempt
+// whose request names no environment for a cache it mounts fails before any step runs.
+func TestPersistentToolCacheEnvironments(t *testing.T) {
+	images := []string{strings.Repeat("ab", 32), strings.Repeat("cd", 32)}
+	open := func(t *testing.T, root string, envs map[string]string, caches ...graph.ToolCache) (*targetState, error) {
+		t.Helper()
+		st := cacheTarget(t)
+		r := &localRunner{store: st.runner.store, isolation: define.IsolationChroot, toolCacheRoot: root}
+		st.runner = r
+		req := sched.Request{Action: &sched.Action{Kind: sched.KindTask, ToolCaches: caches},
+			Workspace: "com.acme.shop", CacheEnvironments: envs}
+		return st, r.openToolCaches(st, req)
+	}
+	tool := graph.ToolCache{Path: "/cache", Label: "//:tool"}
+	root := t.TempDir()
+	dirs := map[string]string{}
+	for _, env := range []string{images[0], images[1], "scratch/linux/amd64", "scratch/linux/arm64", images[0],
+		"scratch/linux/arm64"} {
+		st, err := open(t, root, map[string]string{"//:tool": env}, tool)
+		testenv.Must(t, err)
+		m := st.caches.mounts[0]
+		if m.empty || m.environment != env {
+			t.Errorf("for %s, the mount is given empty %v, kept for %q", env, m.empty, m.environment)
+		}
+		if first, ok := dirs[env]; ok && first != m.dir {
+			t.Errorf("%s chose %s, and again %s", env, first, m.dir)
+		}
+		dirs[env] = m.dir
+	}
+	seen := map[string]string{}
+	for env, dir := range dirs {
+		if other, ok := seen[dir]; ok {
+			t.Errorf("%s and %s share %s", env, other, dir)
+		}
+		seen[dir] = env
+	}
+	if want := "0-0-host-" + images[0]; filepath.Base(filepath.Dir(dirs[images[0]])) != want {
+		t.Errorf("an image's cache is at %s; want it in %s", dirs[images[0]], want)
+	}
+	scratchDir := filepath.Base(filepath.Dir(dirs["scratch/linux/arm64"]))
+	if want := "0-0-host-" + digestName("scratch/linux/arm64"); scratchDir != want {
+		t.Errorf("a scratch target's cache is at %s; want it in %s", dirs["scratch/linux/arm64"], want)
+	}
+
+	// Two mounts, in path order, the second label first in the request's map, each keep their own environment.
+	other := graph.ToolCache{Path: "/a", Label: "//:z"}
+	st, err := open(t, root, map[string]string{"//:z": images[1], "//:tool": images[0]}, other, tool)
+	testenv.Must(t, err)
+	for i, want := range []string{images[1], images[0]} {
+		if m := st.caches.mounts[i]; m.environment != want {
+			t.Errorf("mount %s is kept for %s; want %s", m.Label, m.environment, want)
+		}
+	}
+
+	_, err = open(t, root, map[string]string{"//:tool": images[0]}, other, tool)
+	if want := "tool cache //:z: the request names no environment to keep it apart for"; err == nil ||
+		err.Error() != want {
+		t.Errorf("openToolCaches = %v; want %s", err, want)
+	}
+}
+
+// TestToolCacheEnvironmentNames checks how an environment names a cache's directory and is recorded in provenance: an
+// image ID as its hex, and as a sha256: digest; a scratch target's platform by its digest, and as it is; and none for
+// a cache given empty.
+func TestToolCacheEnvironmentNames(t *testing.T) {
+	image := strings.Repeat("ab", 32)
+	for _, tc := range []struct{ env, name, record string }{
+		{env: image, name: image, record: "sha256:" + image},
+		{env: "scratch/linux/arm64", name: digestName("scratch/linux/arm64"), record: "scratch/linux/arm64"},
+		{env: "", name: digestName(""), record: ""},
+	} {
+		if got := environmentName(tc.env); got != tc.name {
+			t.Errorf("environmentName(%q) = %s; want %s", tc.env, got, tc.name)
+		}
+		if got := environmentRecord(tc.env); got != tc.record {
+			t.Errorf("environmentRecord(%q) = %s; want %s", tc.env, got, tc.record)
+		}
 	}
 }
 

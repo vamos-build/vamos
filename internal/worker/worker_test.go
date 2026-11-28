@@ -324,7 +324,7 @@ func TestWorkerKillsOnCancel(t *testing.T) {
 		{Label: "app", Desc: `layer "app"`, Layer: &graph.Layer{Base: 0, Platform: platform, Steps: []graph.Step{
 			{Op: graph.OpRun, Display: `run(["sh", "-c", "..."])`, Argv: []string{"sh", "-c",
 				"setsid sleep 300 & sleep 300"}},
-		}, ToolCaches: []graph.ToolCache{{Path: "/cache", Label: "//:tool"}}}}, // whose empty directory goes too
+		}, ToolCaches: []graph.Mount{{Path: "/cache", Label: "//:tool"}}}}, // whose empty directory goes too
 	}}
 	testenv.Must(t, g.Validate())
 	stored, err := f.m.PutBytes(ctx, graph.Encode(g))
@@ -1024,7 +1024,7 @@ func TestWorkerRenewsTheLeaseWhileAnAttemptRemovesItsToolCaches(t *testing.T) {
 		{Label: "app", Desc: `layer "app"`, Layer: &graph.Layer{Base: 0, Platform: platform, Steps: []graph.Step{
 			{Op: graph.OpRun, Display: `run(["sh", "-c", "..."])`, Argv: []string{"sh", "-c",
 				"echo " + testenv.NewNonce() + " > /cache/written"}},
-		}, ToolCaches: []graph.ToolCache{{Path: "/cache", Label: "//:tool"}}}},
+		}, ToolCaches: []graph.Mount{{Path: "/cache", Label: "//:tool"}}}},
 	}}
 	testenv.Must(t, g.Validate())
 	stored, err := f.m.PutBytes(t.Context(), graph.Encode(g))

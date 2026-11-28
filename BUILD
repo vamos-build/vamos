@@ -9,59 +9,21 @@
 #
 # The Go commands mount a tool cache, so they need chroot isolation, as the devcontainer's BUILDAH_ISOLATION sets.
 
-# Go's build cache, which the Go commands below keep between builds, so that a source change compiles only what it
-# touches. Nothing in any image is at its path.
+# Go's build cache, which the Go commands below keep between builds,
+# so that a source change compiles only what it touches, in go/, and golangci-lint's, in golangci-lint/.
+# Nothing in any image is at its path.
+# Each Go task names as the cache's environment the image that installs its Go and the C headers and libraries cgo uses:
+# golang for build, which adds its source in its own steps, and check-tools for the checks, below check-source.
+# Vamos keeps the cache apart for each image ID of that environment, since Go's build cache misses a change to what cgo
+# uses: an image ID that hasn't used the cache starts it empty, rather than reuse what was built against another,
+# while a source edit keeps it.
 tool_cache(
     name = "go-build",
     path = "/cache/go-build",
 )
 
-# go runs a Go command, argv, through sh, with GOCACHE, and golangci-lint's GOLANGCI_LINT_CACHE, beneath the go-build
-# cache in a directory named by a digest of the image's native build environment: its packages, by rpm, and by dpkg
-# with their state, and what /usr/local holds of tools, such as golangci-lint, and C headers, libraries and pkg-config
-# files, in bin, include, lib, lib64 and share/pkgconfig: every entry, through links, by its name and type, each link
-# by its target and each file by its contents.
-# Go's build cache misses a change to the C libraries and headers that cgo uses, so a base that installs other ones
-# compiles into an empty directory rather than reuse what was built against the old ones. Every step writes a file it
-# checks, so that a failure to name the environment, or a base that lists no packages, fails the step rather than
-# choose a cache by part of it.
-# argv reaches the command unchanged, as "$@", with sh as $0.
-def go(argv):
-    script = r"""
-        set -e
-        dir=$(mktemp -d)
-        : >"$dir/packages"
-        if command -v rpm >/dev/null; then
-            rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' >>"$dir/packages"
-        fi
-        if command -v dpkg-query >/dev/null; then
-            dpkg-query -W -f '${db:Status-Abbrev} ${Package}:${Architecture} ${Version}\n' >>"$dir/packages"
-        fi
-        if [ ! -s "$dir/packages" ]; then
-            echo "go(): neither rpm nor dpkg-query lists the image's packages, which name Go's build cache" >&2
-            exit 1
-        fi
-        LC_ALL=C sort "$dir/packages" >"$dir/list"
-        roots=""
-        for root in /usr/local/bin /usr/local/include /usr/local/lib /usr/local/lib64 /usr/local/share/pkgconfig; do
-            if [ -e "$root" ] || [ -L "$root" ]; then roots="$roots $root"; fi
-        done
-        if [ -n "$roots" ]; then
-            find -L $roots -print0 >"$dir/entries"
-            LC_ALL=C sort -z "$dir/entries" >"$dir/sorted"
-            LC_ALL=C QUOTING_STYLE=shell-escape-always xargs -0 stat --printf '%F %N\0' <"$dir/sorted" >>"$dir/list"
-            find -L $roots -type f -print0 >"$dir/files"
-            LC_ALL=C sort -z "$dir/files" >"$dir/sorted"
-            if [ -s "$dir/sorted" ]; then xargs -0 sha256sum <"$dir/sorted" >>"$dir/list"; fi
-        fi
-        sha256sum <"$dir/list" >"$dir/sum"
-        key=$(cut -c1-32 "$dir/sum")
-        rm -rf "$dir"
-        if [ "${#key}" -ne 32 ]; then echo "go(): no digest of the environment, $key" >&2; exit 1; fi
-        export GOCACHE=/cache/go-build/$key/go GOLANGCI_LINT_CACHE=/cache/go-build/$key/golangci-lint
-        exec "$@"
-    """
-    return run(["sh", "-c", script, "sh"] + argv)
+# go_caches points Go's build cache, and golangci-lint's, beneath the go-build cache.
+go_caches = build_env(GOCACHE = "/cache/go-build/go", GOLANGCI_LINT_CACHE = "/cache/go-build/golangci-lint")
 
 # Debian 12's glibc is old enough for the binary to run on Ubuntu 24.04 and later: it needs glibc 2.34.
 pull(
@@ -117,10 +79,11 @@ task(
     name = "build",
     params = {"version": ""},
     base = "modules",
-    tool_caches = [mount("go-build")],
+    tool_caches = [mount("go-build", environment = "golang")],
     steps = lambda ctx: [
         add("source-files", "/build"),
-        go([
+        go_caches,
+        run([
             "go",
             "build",
             "-tags",
@@ -220,13 +183,15 @@ layer(
 task(
     name = "lint",
     base = "check-source",
-    tool_caches = [mount("go-build")],
+    tool_caches = [mount("go-build", environment = "check-tools")],
     steps = [
-        go(["golangci-lint", "run"]),
+        go_caches,
+        run(["golangci-lint", "run"]),
     ],
 )
 
-# markdownlint-cli2 runs apart from the Go checks, so that Node.js doesn't change the environment that names their cache.
+# markdownlint-cli2 runs apart from the Go checks, so that a change to Node.js never rebuilds check-tools,
+# which would give the Go checks a cache of another image ID.
 # Keep its version with the devcontainer's.
 layer(
     name = "markdown-tools",
@@ -281,9 +246,10 @@ task(
 task(
     name = "vulnerabilities",
     base = "check-source",
-    tool_caches = [mount("go-build")],
+    tool_caches = [mount("go-build", environment = "check-tools")],
     steps = [
-        go(["govulncheck", "./..."]),
+        go_caches,
+        run(["govulncheck", "./..."]),
     ],
 )
 
@@ -292,9 +258,10 @@ task(
 task(
     name = "test",
     base = "check-source",
-    tool_caches = [mount("go-build")],
+    tool_caches = [mount("go-build", environment = "check-tools")],
     steps = [
-        go(["go", "test", "-short", "-count=1", "./..."]),
+        go_caches,
+        run(["go", "test", "-short", "-count=1", "./..."]),
     ],
 )
 
