@@ -61,7 +61,10 @@ index(
 # so it is exported once, natively, however many platforms the UI is built for.
 task(
     name = "schema",
-    base = dep("layer", platform = EXEC_PLATFORM),
+    base = dep(
+        "layer",
+        platform = EXEC_PLATFORM,
+    ),
     steps = [
         run([
             "strawberry",
@@ -99,7 +102,11 @@ layer(
         # a pre-release at times, whose version nodeenv can't parse: this is an LTS release.
         # It is a build_env, since pyright given it later installs Node.js again.
         build_env(PYRIGHT_PYTHON_NODE_VERSION = "26.13.0"),
-        run(["pyright", "--version"]),  # Installs Node.js
+        # Installs Node.js
+        run([
+            "pyright",
+            "--version",
+        ]),
     ],
 )
 

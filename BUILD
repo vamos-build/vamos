@@ -5,7 +5,7 @@
 # Each example beneath has a WORKSPACE of its own, so it stays a workspace apart from this one.
 #
 #   vamos build release    every check, then the release image
-#   vamos build lint       one check, or markdown, vulnerabilities or test
+#   vamos build lint       one check, or markdown, buildifier, vulnerabilities or test
 #
 # The Go commands mount a tool cache, so they need chroot isolation, as the devcontainer's BUILDAH_ISOLATION sets.
 
@@ -23,7 +23,10 @@ tool_cache(
 )
 
 # go_caches points Go's build cache, and golangci-lint's, beneath the go-build cache.
-go_caches = build_env(GOCACHE = "/cache/go-build/go", GOLANGCI_LINT_CACHE = "/cache/go-build/golangci-lint")
+go_caches = build_env(
+    GOCACHE = "/cache/go-build/go",
+    GOLANGCI_LINT_CACHE = "/cache/go-build/golangci-lint",
+)
 
 # Debian 12's glibc is old enough for the binary to run on Ubuntu 24.04 and later: it needs glibc 2.34.
 pull(
@@ -51,8 +54,8 @@ glob(
     include = [
         "go.mod",
         "go.sum",
-        "main.go",
         "internal",
+        "main.go",
     ],
     exclude = [
         "**/*_test.go",
@@ -68,7 +71,11 @@ layer(
     steps = [
         workdir("/build"),
         add("module-files", "/build"),
-        run(["go", "mod", "download"]),
+        run([
+            "go",
+            "mod",
+            "download",
+        ]),
     ],
 )
 
@@ -79,7 +86,10 @@ task(
     name = "build",
     params = {"version": ""},
     base = "modules",
-    tool_caches = [mount("go-build", environment = "golang")],
+    tool_caches = [mount(
+        "go-build",
+        environment = "golang",
+    )],
     steps = lambda ctx: [
         add("source-files", "/build"),
         go_caches,
@@ -113,9 +123,19 @@ layer(
             "containers-common",
             "netavark",
         ]),
-        run(["dnf", "clean", "all"]),
+        run([
+            "dnf",
+            "clean",
+            "all",
+        ]),
         env(BUILDAH_ISOLATION = "chroot"),
-        add(dep("build", version = arg("version")), "/usr/local/bin"),
+        add(
+            dep(
+                "build",
+                version = arg("version"),
+            ),
+            "/usr/local/bin",
+        ),
         workdir("/build"),
     ],
     entrypoint = ["vamos"],
@@ -137,12 +157,28 @@ layer(
             "golang",
             "gpgme-devel",
         ]),
-        run(["dnf", "clean", "all"]),
+        run([
+            "dnf",
+            "clean",
+            "all",
+        ]),
         build_env(GOBIN = "/usr/local/bin"),
         # golangci-lint built by Fedora's Go, which is go.mod's, so that it can load the packages.
-        run(["go", "install", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"]),
-        run(["go", "install", "golang.org/x/vuln/cmd/govulncheck@v1.9.0"]),
-        run(["sh", "-c", "rm -rf \"$(go env GOMODCACHE)\" \"$(go env GOCACHE)\""]),
+        run([
+            "go",
+            "install",
+            "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0",
+        ]),
+        run([
+            "go",
+            "install",
+            "golang.org/x/vuln/cmd/govulncheck@v1.9.0",
+        ]),
+        run([
+            "sh",
+            "-c",
+            "rm -rf \"$(go env GOMODCACHE)\" \"$(go env GOCACHE)\"",
+        ]),
     ],
 )
 
@@ -152,7 +188,11 @@ layer(
     steps = [
         workdir("/workspace"),
         add("module-files", "/workspace"),
-        run(["go", "mod", "download"]),
+        run([
+            "go",
+            "mod",
+            "download",
+        ]),
     ],
 )
 
@@ -162,15 +202,15 @@ glob(
     include = [
         ".golangci.yml",
         "doc.go",
+        "examples",
         "go.mod",
         "go.sum",
-        "main.go",
         "internal",
-        "examples",
+        "main.go",
     ],
     exclude = [
-        "**/node_modules",
         "**/.venv",
+        "**/node_modules",
     ],
 )
 
@@ -183,10 +223,16 @@ layer(
 task(
     name = "lint",
     base = "check-source",
-    tool_caches = [mount("go-build", environment = "check-tools")],
+    tool_caches = [mount(
+        "go-build",
+        environment = "check-tools",
+    )],
     steps = [
         go_caches,
-        run(["golangci-lint", "run"]),
+        run([
+            "golangci-lint",
+            "run",
+        ]),
     ],
 )
 
@@ -203,7 +249,11 @@ layer(
             "install",
             "nodejs26-npm",
         ]),
-        run(["dnf", "clean", "all"]),
+        run([
+            "dnf",
+            "clean",
+            "all",
+        ]),
         run([
             "npm",
             "install",
@@ -213,7 +263,12 @@ layer(
             "--no-audit",
             "markdownlint-cli2@0.24.1",
         ]),
-        run(["npm", "cache", "clean", "--force"]),
+        run([
+            "npm",
+            "cache",
+            "clean",
+            "--force",
+        ]),
     ],
 )
 
@@ -226,8 +281,8 @@ glob(
         "**/*.md",
     ],
     exclude = [
-        "**/node_modules",
         "**/.venv",
+        "**/node_modules",
     ],
 )
 
@@ -241,15 +296,81 @@ task(
     ],
 )
 
+# buildifier, at the devcontainer's version and SHA-256 sums: keep them with its Dockerfile's.
+# It is an image apart from check-tools, so that a new release never rebuilds that,
+# which would give the Go checks a cache of another image ID.
+layer(
+    name = "buildifier-tools",
+    base = "fedora",
+    steps = [
+        run([
+            "sh",
+            "-c",
+            """set -eu
+case "$(uname -m)" in
+    x86_64) arch=amd64 sum=470844069d710d0b7740e55007071c63e4d00be89a833dce5d1a91790e84dc28 ;;
+    aarch64) arch=arm64 sum=e33b41bdb36eca5dfa69647333f4f148272654b98cddcea12f38fac5ec0a00ff ;;
+    *) echo "no buildifier for $(uname -m)" >&2; exit 1 ;;
+esac
+curl -fsSL -o /usr/local/bin/buildifier \\
+    "https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-linux-$arch"
+echo "$sum  /usr/local/bin/buildifier" | sha256sum -c -
+chmod 755 /usr/local/bin/buildifier
+""",
+        ]),
+    ],
+)
+
+# Every BUILD, WORKSPACE and .star file, the examples' too, with the configuration,
+# which buildifier finds beside the WORKSPACE above its working directory.
+glob(
+    name = "buildifier-files",
+    include = [
+        ".buildifier.json",
+        ".buildifier-tables.json",
+        "**/*.star",
+        "**/BUILD",
+        "**/BUILD.vms",
+        "**/WORKSPACE",
+    ],
+    exclude = [
+        ".git",
+        "**/.venv",
+        "**/node_modules",
+    ],
+)
+
+# find lists the files, since buildifier -r misses BUILD.vms.
+task(
+    name = "buildifier",
+    base = "buildifier-tools",
+    steps = [
+        workdir("/workspace"),
+        add("buildifier-files", "/workspace"),
+        run([
+            "sh",
+            "-c",
+            "find . -type f \\( -name BUILD -o -name BUILD.vms -o -name WORKSPACE -o -name '*.star' \\) -print0 " +
+            "| xargs -0 buildifier -mode=check -lint=warn",
+        ]),
+    ],
+)
+
 # Fails only for a vulnerability that Vamos's code reaches; it needs the network, for vuln.go.dev,
 # and finds a new vulnerability only once its inputs change or it runs with --rebuild.
 task(
     name = "vulnerabilities",
     base = "check-source",
-    tool_caches = [mount("go-build", environment = "check-tools")],
+    tool_caches = [mount(
+        "go-build",
+        environment = "check-tools",
+    )],
     steps = [
         go_caches,
-        run(["govulncheck", "./..."]),
+        run([
+            "govulncheck",
+            "./...",
+        ]),
     ],
 )
 
@@ -258,10 +379,19 @@ task(
 task(
     name = "test",
     base = "check-source",
-    tool_caches = [mount("go-build", environment = "check-tools")],
+    tool_caches = [mount(
+        "go-build",
+        environment = "check-tools",
+    )],
     steps = [
         go_caches,
-        run(["go", "test", "-short", "-count=1", "./..."]),
+        run([
+            "go",
+            "test",
+            "-short",
+            "-count=1",
+            "./...",
+        ]),
     ],
 )
 
@@ -278,10 +408,14 @@ publication(
     checks = [
         "lint",
         "markdown",
+        "buildifier",
         "vulnerabilities",
         "test",
     ],
     images = lambda ctx: {
-        ctx.repository: dep("image", version = ctx.version),
+        ctx.repository: dep(
+            "image",
+            version = ctx.version,
+        ),
     },
 )

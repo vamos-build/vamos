@@ -48,7 +48,7 @@ So the user invokes this skill the same way both times, and a session that was c
 | OpenSpec | the CLI version in the devcontainer and `generatedBy` in the generated skills and commands |
 | mermaid-cli | `puppeteer@X` in the devcontainer's `npm install -g` is within the `peerDependencies` range of the `@mermaid-js/mermaid-cli` version beside it |
 | golangci-lint | the Go that built it, which `golangci-lint version` reports, is at least the `go` line of go.mod: a release built with an older Go can't load the packages |
-| Check tools | `fedora:NN`, `nodejs26-npm`, and the golangci-lint version and amd64 SHA-256, govulncheck and markdownlint-cli2 in [.github/workflows/check.yml](../../../.github/workflows/check.yml) match the devcontainer's |
+| Check tools | `fedora:NN`, `nodejs26-npm`, and the golangci-lint and buildifier versions and amd64 SHA-256s, govulncheck and markdownlint-cli2 in [.github/workflows/check.yml](../../../.github/workflows/check.yml) match the devcontainer's |
 
 ## Phase 1: the devcontainer
 
@@ -77,6 +77,11 @@ The only file is [.devcontainer/Dockerfile](../../../.devcontainer/Dockerfile).
 - **golangci-lint**: newest from `gh release list -R golangci/golangci-lint --exclude-pre-releases`.
   Its linters can change between releases. Before committing, extract the new binary into the scratchpad, run
   `scripts/check` with it first on `PATH`, and fix what it newly reports in the same commit.
+- **buildifier**: newest from `gh release list -R bazel-contrib/buildtools --exclude-pre-releases`.
+  A release can change how it formats or what it reports. Before committing, run the new binary over the BUILD files,
+  as [development.md](../../../.agents/kb/development.md) shows, and commit what it changes in the same commit.
+  check.yml's `BUILDIFIER_VERSION` and amd64 `BUILDIFIER_SHA256`, and the root BUILD's `buildifier-tools`,
+  with both sums, install the same version.
 - **kubeconform** (`yannh/kubeconform`) and **actionlint** (`rhysd/actionlint`): the `go install ...@vX` versions,
   newest from `gh release list -R <repo> --exclude-pre-releases`.
 - **govulncheck**: its `go install golang.org/x/vuln/cmd/govulncheck@vX`, newest from
@@ -100,7 +105,7 @@ leaving out those that a commit of an earlier run records as declined (see step 
 
 Skip this step if nothing needs an edit: step 3 checks the running container directly.
 
-- For Perfetto, OpenSpec and golangci-lint, a new version also needs **both** architectures' SHA-256 sums.
+- For Perfetto, OpenSpec, golangci-lint and buildifier, a new version also needs **both** architectures' SHA-256 sums.
   Download each asset named in the Dockerfile's `case` into the scratchpad and run `sha256sum` on it.
   Then replace `sum=` for both `x86_64` and `aarch64`. Never copy a sum from release notes alone.
 - Keep the Dockerfile's comments true. For example, if kubectl moves, the comment still says it matches kind.
@@ -114,7 +119,7 @@ Skip this step if nothing needs an edit: step 3 checks the running container dir
     'cat /etc/fedora-release; go version; node --version; pnpm --version; python3 --version; uv --version;
      kind version; kubectl version --client; openspec --version; actionlint --version;
      go version -m /usr/local/bin/kubeconform | grep -m1 "^\smod"; trace_processor_shell --version;
-     golangci-lint version; govulncheck -version; mmdc --version;
+     golangci-lint version; govulncheck -version; buildifier --version; mmdc --version;
      printf "flowchart LR\n  a --> b\n" | mmdc -q -i - -o /tmp/check.png && echo mmdc renders'
   docker rmi vamos-devcontainer-candidate
   ```

@@ -13,6 +13,7 @@
       "extensions": [
         "anthropic.claude-code",
         "astro-build.astro-vscode",
+        "bazelbuild.vscode-bazel",
         "bierner.markdown-mermaid",
         "charliermarsh.ruff",
         "davidanson.vscode-markdownlint",
@@ -27,7 +28,21 @@
         "streetsidesoftware.code-spell-checker",
         "tamasfe.even-better-toml",
         "timonwong.shellcheck"
-      ]
+      ],
+      "settings": {
+        "files.associations": {
+          "BUILD.vms": "starlark"
+        },
+        "[starlark]": {
+          "editor.defaultFormatter": "BazelBuild.vscode-bazel",
+          "editor.formatOnSave": true
+        },
+        "bazel.buildifier.fixOnFormat": true,
+        "bazel.codeLens.enable": false,
+        "bazel.languageSupport.enable": false,
+        "bazel.testExplorer.enable": false,
+        "bazel.workspaceTree.enable": false
+      }
     }
   },
   "forwardPorts": [

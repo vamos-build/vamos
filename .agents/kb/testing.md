@@ -3,7 +3,8 @@
 Run from the repository root in the [development environment](development.md):
 
 ```sh
-scripts/check              # build, lint, markdownlint, govulncheck, then go test -short ./..., which skips image builds
+scripts/check              # build, lint, markdownlint, buildifier, govulncheck, then go test -short ./...,
+                           # which skips image builds
 scripts/check full         # then go test ./..., with real buildah; needs root and network
 ```
 
@@ -16,6 +17,8 @@ Fix what it reports rather than suppressing it;
 a `//nolint:<linter>` needs a comment saying why the finding is wrong there.
 markdownlint-cli2 checks every Markdown file against [.markdownlint-cli2.jsonc](../../.markdownlint-cli2.jsonc);
 see [documentation.md](documentation.md) for the conventions it enforces.
+buildifier checks the format of every `BUILD`, `BUILD.vms`, `WORKSPACE` and `.star` file, and the warnings that
+[.buildifier.json](../../.buildifier.json) enables; [development.md](development.md) shows how to fix them.
 govulncheck fails only for a known vulnerability that Vamos's code can reach;
 fix one by updating the module, under the update-dependencies skill's policy.
 

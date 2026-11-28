@@ -59,7 +59,10 @@ glob(
 # Generates src/gql/types.ts from the backend's schema.
 task(
     name = "graphql-codegen",
-    base = dep("packages", platform = EXEC_PLATFORM),
+    base = dep(
+        "packages",
+        platform = EXEC_PLATFORM,
+    ),
     steps = [
         add("//backend:schema", "/workspace"),
         add("graphql-codegen-files", "/workspace"),
@@ -108,12 +111,24 @@ task(
     name = "build",
     params = {
         "languages": ["en"],
-        "mode": param(default = "release", values = VITE_MODES.keys()),
+        "mode": param(
+            default = "release",
+            values = VITE_MODES.keys(),
+        ),
     },
-    base = dep("packages", platform = EXEC_PLATFORM),
+    base = dep(
+        "packages",
+        platform = EXEC_PLATFORM,
+    ),
     steps = lambda ctx: [
         add("build-files", "/workspace"),
-        add(dep("messages", languages = arg("languages")), "/workspace"),
+        add(
+            dep(
+                "messages",
+                languages = arg("languages"),
+            ),
+            "/workspace",
+        ),
         add("graphql-codegen", "/workspace"),
         run([
             "pnpm",
@@ -134,7 +149,14 @@ layer(
     },
     base = "nginx",
     steps = [
-        add(dep("build", languages = arg("languages"), mode = arg("mode")), "/usr/share/nginx/html"),
+        add(
+            dep(
+                "build",
+                languages = arg("languages"),
+                mode = arg("mode"),
+            ),
+            "/usr/share/nginx/html",
+        ),
     ],
 )
 
@@ -144,7 +166,11 @@ index(
         "languages": ["en"],
         "mode": "release",
     },
-    layer = dep("layer", languages = arg("languages"), mode = arg("mode")),
+    layer = dep(
+        "layer",
+        languages = arg("languages"),
+        mode = arg("mode"),
+    ),
     platforms = PLATFORMS,
 )
 
