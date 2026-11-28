@@ -1832,7 +1832,7 @@ func TestSchedulerToolCacheRequests(t *testing.T) {
 		{Label: "build", Desc: `task "build"`, Task: &graph.Task{
 			Base:       graph.Scratch,
 			Steps:      []graph.Step{{Op: graph.OpRun, Display: `run(["go", "build"])`, Argv: []string{"go", "build"}}},
-			ToolCaches: []graph.ToolCache{{Path: "/cache", Label: "//:go-build"}},
+			ToolCaches: []graph.Mount{{Path: "/cache", Label: "//:go-build"}},
 		}},
 	}}
 	testenv.Must(t, g.Validate())

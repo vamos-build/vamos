@@ -53,6 +53,12 @@
 // its label wherever a target is wanted; mount() names one, and workspace.mounts resolves a task's or layer's
 // tool_caches and refuses the conflicts that loading can see, checking each literal path with graph.CheckCachePath;
 // checkNamedFor refuses a target that mounts caches in an unnamed workspace, as it is configured.
+// A mount's environment is checked as a label, by parseEnvironment, as the template is made, but looked up only once
+// configuration is done: configurer.bindEnvironments binds it to the nearest configuration of its label among the
+// mounting target's bases, in one walk of the forest the bases make,
+// and unboundEnvironment says why one names none, loading no package.
+// vamos update configures without binding, so an environment never fails it or chooses a pull;
+// a malformed one fails it only where checkRule checks a target strictly, and leaves it unsure elsewhere.
 // Pulls, in pulls.go, returns the pulls that vamos update pins: those named, or every pull of the workspace, whose
 // BUILD files it finds by walking it, the one workspace-wide scan, which skips hidden directories and other workspaces.
 // lock.go owns the lockfile's format: ReadLock, Lock.Marshal, which gives the same bytes for the same pins,

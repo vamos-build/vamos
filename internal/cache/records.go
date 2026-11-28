@@ -52,6 +52,10 @@ type ToolCacheUse struct {
 	// --no-tool-caches, on a worker or under vamos coordinator --local; a workspace's cache made for the run, empty as
 	// it was, is not, since what a reader needs to know is whether a warm cache could have been there.
 	Empty bool `json:"empty,omitempty"`
+	// Environment is what the workspace's cache was kept apart for: the image ID of the environment, as a sha256:
+	// digest, or for a target on scratch, "scratch/" and its normalized platform; "" for a cache given empty, which no
+	// environment chose, or in a result made before environments were recorded.
+	Environment string `json:"environment,omitempty"`
 }
 
 // Location is a place an image's bytes can be fetched from.

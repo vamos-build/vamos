@@ -425,7 +425,8 @@ type Pruned struct {
 	// Histories counts the target histories removed, unused for cache.HistoryRetention.
 	Histories int `json:"histories,omitempty"`
 	// ToolCaches counts the tool caches a standalone local executor's prune removed from use, one for each workspace,
-	// label, owner, group and ID mapping, whether or not deleting them then succeeded.
+	// label, owner, group, ID mapping and environment, and any an earlier version left, whether or not deleting them
+	// then succeeded.
 	ToolCaches int `json:"tool_caches,omitempty"`
 	// Warnings say what the prune failed to do that didn't fail it, such as removing a history,
 	// each for the client to print as a warning.

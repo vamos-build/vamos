@@ -10,6 +10,10 @@
 // set, the executor uses that manifest rather than asking what the tag names.
 // Loading owns user-facing validation before a graph reaches execution.
 // A node's Target names its configured target for target history alone; no key reads it.
+// A Mount pairs a ToolCache, which an action's key covers, with the environment the executor keeps it apart for,
+// which no key reads:
+// a Ref to a strict ancestor of the mounting node in the forest its bases make, or none for its base.
+// Environments add no edge to Node.Refs.
 //
 // # Changes
 //

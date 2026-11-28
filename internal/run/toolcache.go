@@ -20,14 +20,18 @@ import (
 	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/sched"
 
+	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.podman.io/buildah/define"
 	"go.podman.io/storage"
 )
 
 // toolCachesDir is the directory of the build cache that holds the workspaces' tool caches:
-// <workspace>/<label>/<owner>-<group>-<mapping>/data, each of the first two named by the digest of a name, and the
-// third by the rule's numeric IDs and the digest of the builder's ID mappings, or "host" without any.
+// <workspace>/<label>/<owner>-<group>-<mapping>-<environment>/data,
+// each of the first two named by the digest of a name,
+// and the third by the rule's numeric IDs, the digest of the builder's ID mappings, or "host" without any,
+// and the environment's image ID, or the digest of a target on scratch's "scratch/<platform>".
+// Earlier versions left <owner>-<group>-<mapping> there, which no attempt mounts again, and prune removes.
 const toolCachesDir = "tool-caches"
 
 // toolCacheMount is a tool cache as an attempt mounts it for each of its run() steps.
@@ -35,6 +39,8 @@ type toolCacheMount struct {
 	graph.ToolCache
 	dir   string // on the host: the directory mounted
 	empty bool   // dir is the attempt's own, made empty for it, rather than the workspace's cache
+	// environment is what the workspace's cache is kept apart for, as Request.CacheEnvironments gives it; "" if empty.
+	environment string
 	// hostUID and hostGID are the cache's owner and group as the host sees them, through the builder's ID mappings.
 	hostUID, hostGID uint32
 	// location is where Path resolved in the container before its steps, which every check holds it to,
@@ -236,6 +242,11 @@ func (r *localRunner) openToolCaches(st *targetState, req sched.Request) error {
 		}
 		var err error
 		if persistent {
+			env, ok := req.CacheEnvironments[c.Label]
+			if !ok || env == "" {
+				return fmt.Errorf("tool cache %s: the request names no environment to keep it apart for", c.Label)
+			}
+			m.environment = env
 			m.dir, err = persistentToolCache(r.toolCacheRoot, req.Workspace, m, idMappingName(mappings))
 		} else {
 			m.empty = true
@@ -250,9 +261,10 @@ func (r *localRunner) openToolCaches(st *targetState, req sched.Request) error {
 }
 
 // persistentToolCache returns the directory of the workspace's cache m in root, for the builder's ID mappings,
-// mapping, making it on first use: the label's directory, with a file that names the label, then the owner's, with
-// data/ in it, each made under a temporary name beside it and renamed into place, so that no attempt sees one half
-// made. A rename that finds another attempt's in place lost a race, and uses the winner's.
+// mapping, and its environment, making it on first use: the label's directory, with a file that names the label,
+// then the leaf for the owner, group, mappings and environment, with data/ in it,
+// each made under a temporary name beside it and renamed into place, so that no attempt sees one half made.
+// A rename that finds another attempt's in place lost a race, and uses the winner's.
 func persistentToolCache(root, workspace string, m *toolCacheMount, mapping string) (string, error) {
 	workspaceDir := filepath.Join(root, digestName(workspace))
 	if err := os.MkdirAll(workspaceDir, 0o700); err != nil {
@@ -265,14 +277,39 @@ func persistentToolCache(root, workspace string, m *toolCacheMount, mapping stri
 	if err != nil {
 		return "", err
 	}
-	ownerDir := filepath.Join(labelDir, fmt.Sprintf("%d-%d-%s", m.Owner, m.Group, mapping))
-	err = publishDir(ownerDir, func(tmp string) error {
+	// One level, published with its data inside, rather than a level for the environment beneath the owner's:
+	// Linux's rename replaces an empty directory, so a racing attempt could swap out one published empty.
+	name := fmt.Sprintf("%d-%d-%s-%s", m.Owner, m.Group, mapping, environmentName(m.environment))
+	leaf := filepath.Join(labelDir, name)
+	err = publishDir(leaf, func(tmp string) error {
 		return makeCacheDir(filepath.Join(tmp, "data"), m)
 	})
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(ownerDir, "data"), nil
+	return filepath.Join(leaf, "data"), nil
+}
+
+// environmentName names the environment env, as Request.CacheEnvironments gives it, in a cache's directory: an image
+// ID as it is, its hex, or the digest of anything else, such as "scratch/linux/arm64", which holds a "/".
+func environmentName(env string) string {
+	if digest.Algorithm("sha256").Validate(env) == nil {
+		return env
+	}
+	return digestName(env)
+}
+
+// environmentRecord returns env, as Request.CacheEnvironments gives it, as provenance records it: an image ID as a
+// sha256: digest, as result records give image digests, and anything else, a target on scratch's
+// "scratch/<platform>", as it is.
+func environmentRecord(env string) string {
+	if env == "" {
+		return "" // a cache given empty, which no environment chose
+	}
+	if digest.Algorithm("sha256").Validate(env) == nil {
+		return "sha256:" + env
+	}
+	return env
 }
 
 // publishDir makes the directory dir, if it isn't there, by making a temporary one beside it, named .tmp-*, filling

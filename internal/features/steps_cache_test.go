@@ -643,30 +643,49 @@ func (w *world) GivenTheHistoryOfWasLastUsed(workspace, target string, ago time.
 	}
 }
 
-// toolCacheUses are the tool caches that results' provenance records, by label: whether each was given empty.
-type toolCacheUses map[string]bool
+// toolCacheUse is a tool cache as results' provenance records it: whether it was given empty, and the environment it
+// was kept apart for, in which placeholders stand for what atPlaceholders says.
+type toolCacheUse struct {
+	empty       bool
+	environment string
+}
+
+// toolCacheUses are the tool caches that results' provenance records, by label.
+type toolCacheUses map[string]toolCacheUse
 
 // ThenTheCachedResultsRecordTheToolCaches checks that the results in the scenario's own build cache record, between
-// them, exactly the tool caches that want names, each as given empty or not, as their provenance says.
+// them, exactly the tool caches that want names, each as given empty or not, and kept apart for its environment, or
+// none, as their provenance says; every result that names a cache must record it the same way.
 func (w *world) ThenTheCachedResultsRecordTheToolCaches(want toolCacheUses) {
 	w.t.Helper()
 	w.requireOwnStores()
 	got := toolCacheUses{}
-	for _, fields := range w.recordsNaming("provenance") {
+	for path, fields := range w.recordsNaming("provenance") {
 		var provenance struct {
 			ToolCaches []struct {
-				Label string `json:"label"`
-				Empty bool   `json:"empty"`
+				Label       string `json:"label"`
+				Empty       bool   `json:"empty"`
+				Environment string `json:"environment"`
 			} `json:"tool_caches"`
 		}
 		if err := json.Unmarshal(fields["provenance"], &provenance); err != nil {
 			w.t.Fatal(err)
 		}
 		for _, c := range provenance.ToolCaches {
-			got[c.Label] = c.Empty
+			use := toolCacheUse{empty: c.Empty, environment: c.Environment}
+			if earlier, ok := got[c.Label]; ok && earlier != use {
+				w.t.Errorf("the cached results record %s as %+v and, in %s, as %+v", c.Label, earlier, path, use)
+			}
+			got[c.Label] = use
 		}
 	}
+	expanded := toolCacheUses{}
+	for label, use := range want {
+		use.environment = w.atPlaceholders(use.environment)
+		expanded[label] = use
+	}
+	want = expanded
 	if !maps.Equal(got, want) {
-		w.t.Errorf("the cached results record the tool caches %v, want %v", got, want)
+		w.t.Errorf("the cached results record the tool caches %+v, want %+v", got, want)
 	}
 }

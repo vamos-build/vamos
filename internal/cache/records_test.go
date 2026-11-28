@@ -47,3 +47,31 @@ func TestResultTrace(t *testing.T) {
 		}
 	}
 }
+
+// TestToolCacheUseEnvironment checks that a tool cache's use records its environment only when it has one, so that a
+// cache given empty encodes as it did before environments were, and that a record made before them decodes with none.
+func TestToolCacheUseEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		use  ToolCacheUse
+		json string
+	}{
+		{use: ToolCacheUse{Label: "//:tool", Empty: true}, json: `{"label":"//:tool","empty":true}`},
+		{use: ToolCacheUse{Label: "//:tool"}, json: `{"label":"//:tool"}`},
+		{
+			use:  ToolCacheUse{Label: "//:tool", Environment: "scratch/linux/arm64"},
+			json: `{"label":"//:tool","environment":"scratch/linux/arm64"}`,
+		},
+	} {
+		data, err := json.Marshal(tc.use)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != tc.json {
+			t.Errorf("%+v encodes as %s; want %s", tc.use, data, tc.json)
+		}
+		var decoded ToolCacheUse
+		if err := json.Unmarshal([]byte(tc.json), &decoded); err != nil || decoded != tc.use {
+			t.Errorf("%s decodes as %+v, %v; want %+v", tc.json, decoded, err, tc.use)
+		}
+	}
+}

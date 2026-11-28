@@ -222,6 +222,23 @@ func TestToolCaches_WhatACacheHoldsIsOutsideEveryKey(t *testing.T) {
 		w.ThenTheTargetsWere(statuses{task("build"): ran})
 	})
 
+	t.Run("Naming a mount's environment keeps the hit", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "tools", base = "busybox")
+			layer(name = "source", base = "tools", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /source"])])
+			task(name = "build", base = "source", tool_caches = [mount("tool")], steps = [run(["true"])])
+		`)
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`mount("tool")`, `mount("tool", environment = "tools")`)
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("build"): reused})
+	})
+
 	t.Run("Renaming the workspace reuses results", func(t *testing.T) {
 		w := newToolCacheWorld(t)
 		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.first")`})
@@ -287,8 +304,8 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 			tool_cache(name = "tool", path = "/cache")
 			layer(name = "deps", base = "busybox", tool_caches = [mount("tool")],
 			      steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() + ` > /cache/deps"])])
-			task(name = "app", base = "deps", tool_caches = [mount("tool")], steps = [run(["sh", "-c",
-			     'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/app'])])
+			task(name = "app", base = "deps", tool_caches = [mount("tool", environment = "busybox")],
+			     steps = [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/app'])])
 		`)
 		w.WhenIBuild("app")
 		w.ThenItSucceeds()
@@ -314,7 +331,7 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 			tool_cache(name = "tool", path = "/cache")
 			layer(name = "first", base = "busybox", tool_caches = [mount("tool")],
 			      steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() + ` > /cache/marker"])])
-			task(name = "second", base = "first", tool_caches = [mount("tool")],
+			task(name = "second", base = "first", tool_caches = [mount("tool", environment = "busybox")],
 			     steps = [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"'])])
 		`)
 		w.WhenIBuild("second", withNoToolCaches())
@@ -350,7 +367,8 @@ func TestToolCaches_NoToolCachesGivesEachTargetItsOwnEmptyCaches(t *testing.T) {
 }
 
 // TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted specifies that a result's provenance records the label of
-// each cache its attempt mounted and whether the executor gave it empty.
+// each cache its attempt mounted, whether the executor gave it empty, and, for a workspace's cache, the image ID of
+// the environment it was kept apart for, as a sha256: digest; a cache given empty has none.
 func TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted(t *testing.T) {
 	parallelRule(t)
 	t.Run("A clean build's provenance", func(t *testing.T) {
@@ -362,7 +380,30 @@ func TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted(t *testing.T) {
 		`)
 		w.WhenIBuild("build", withNoToolCaches())
 		w.ThenItSucceeds()
-		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//tools:go-build": true})
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//tools:go-build": {empty: true}})
+	})
+
+	t.Run("Provenance names the environment's image", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenThePackageDeclares("tools", testenv.PullBusybox)
+		w.GivenThePackageDeclares("tools", `
+			tool_cache(name = "go-build", path = "/cache/go-build")
+			layer(name = "tools", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+			` > /tools"])])
+		`)
+		w.GivenTheBuildFileDeclares(`
+			layer(name = "source", base = "//tools:tools")
+			task(name = "build", base = "source",
+			     tool_caches = [mount("//tools:go-build", environment = "//tools:tools")],
+			     steps = [run(["echo", "` + testenv.NewNonce() + `"])])
+		`)
+		w.WhenISave("//tools:tools")
+		w.ThenItSucceeds()
+		w.WhenIBuild("build")
+		w.ThenItSucceeds()
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{
+			"//tools:go-build": {environment: "sha256:<ID of saved image 1>"},
+		})
 	})
 }
 
@@ -553,6 +594,373 @@ func TestToolCaches_LoadingRefusesACachePathThatConflicts(t *testing.T) {
 		w.WhenIBuild("build")
 		w.ThenItSucceeds()
 	})
+}
+
+// theToolsAndApp declares the tool cache "tool" at /cache, a layer "tools" on scratch, and a task "app" on it, which
+// mounts the cache with environment, as Starlark source, and has a run() step.
+func theToolsAndApp(environment string) string {
+	return `
+		tool_cache(name = "tool", path = "/cache")
+		layer(name = "tools", base = "scratch")
+		task(name = "app", base = "tools", tool_caches = [mount("tool", environment = ` + environment + `)],
+		     steps = [run(["true"])])
+	`
+}
+
+// TestToolCaches_LoadingRefusesAnEnvironmentOutsideTheBases specifies that a build refuses, as it loads, a mount whose
+// environment names anything but a pull or layer among the mounting target's bases, so never scratch, naming the
+// target, the mount and the environment; that in a loaded package a tool cache is refused as elsewhere, and an
+// undeclared name as the loader refuses one, with its suggestion; and that a label in an unloaded package whose BUILD
+// file is found is refused as outside the bases.
+func TestToolCaches_LoadingRefusesAnEnvironmentOutsideTheBases(t *testing.T) {
+	parallelRule(t)
+	const outside = "isn't among the target's bases; a mount's environment is the target's base or one of its bases"
+	t.Run("An environment that is no base", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(`layer(name = "other", base = "scratch")`)
+		w.GivenTheBuildFileDeclares(theToolsAndApp(`"other"`))
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:4:5: task "app": mount("tool", environment = "other"): environment ` +
+			`"other" ` + outside + " (configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A task as the environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "gen", base = "scratch", steps = [run(["true"])], source = "/out", include = ["*"])
+			layer(name = "tools", base = "scratch", steps = [add("gen", "/gen")])
+			task(name = "app", base = "tools", tool_caches = [mount("tool", environment = "gen")],
+			     steps = [run(["true"])])
+		`)
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:4:5: task "app": mount("tool", environment = "gen"): environment ` +
+			`"gen" ` + outside + " (configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("Scratch as the environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(theToolsAndApp(`"scratch"`))
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "scratch"): "scratch" is ` +
+			"never an environment, which names a pull or layer in the target's base chain (configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("Scratch as the environment of a target on scratch", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "tools", base = "scratch", tool_caches = [mount("tool", environment = "scratch")],
+			      steps = [run(["true"])])
+		`)
+		w.WhenIBuild("tools")
+		w.ThenItFailsWith(`/project/BUILD:2:6: layer "tools": mount("tool", environment = "scratch"): "scratch" ` +
+			"is never an environment, which names a pull or layer in the target's base chain (configuring //:tools)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A tool cache as the environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(theToolsAndApp(`"tool"`))
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "tool"): environment: ` +
+			`"tool" is a tool_cache(), which is no target: a tool cache is mounted with mount(), in a task's or ` +
+			"layer's tool_caches (configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A misspelled target in another loaded package", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenAProjectThatPullsBusybox()
+		w.GivenThePackageDeclares("check", `
+			pull(name = "busybox", image = "busybox", tag = "1.36")
+			layer(name = "tools", base = "busybox")
+		`)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "app", base = "//check:tools", tool_caches = [mount("tool", environment = "//check:tols")],
+			     steps = [run(["true"])])
+		`)
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "//check:tols"): ` +
+			`environment "//check:tols": /project/check/BUILD has no target "tols"; did you mean "tools"? ` +
+			"(configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A layer naming its own label", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "tools", base = "scratch", tool_caches = [mount("tool", environment = "tools")],
+			      steps = [run(["true"])])
+		`)
+		w.WhenIBuild("tools")
+		w.ThenItFailsWith(`/project/BUILD:2:6: layer "tools": mount("tool", environment = "tools"): environment ` +
+			`"tools" ` + outside + " (configuring //:tools)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A misspelled environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheBuildFileDeclares(theToolsAndApp(`"tols"`))
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "tols"): environment "tols": ` +
+			`/project/BUILD has no target "tols"; did you mean "tools"? (configuring //:app)`)
+		w.ThenNoTargetRan()
+	})
+}
+
+// TestToolCaches_AnEnvironmentInNoPackageIsRefusedAsSuch specifies that a build refuses, as it loads, a mount whose
+// environment names a package with no BUILD file, saying that the label names no package rather than that it is
+// outside the bases, and fails with the loader's own error for any other failure to find that package's BUILD file.
+func TestToolCaches_AnEnvironmentInNoPackageIsRefusedAsSuch(t *testing.T) {
+	parallelRule(t)
+	t.Run("A misspelled package as the environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenAProjectThatPullsBusybox()
+		w.GivenThePackageDeclares("check", `
+			pull(name = "busybox", image = "busybox", tag = "1.36")
+			layer(name = "check-tools", base = "busybox")
+		`)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "app", base = "//check:check-tools",
+			     tool_caches = [mount("tool", environment = "//chek:check-tools")], steps = [run(["true"])])
+		`)
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "//chek:check-tools"): ` +
+			`environment "//chek:check-tools" names no package: no BUILD or BUILD.vms file in /project/chek ` +
+			"(configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+
+	t.Run("A package with both BUILD files as the environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheProjectHolds(files{"x/BUILD": "", "x/BUILD.vms": ""})
+		w.GivenTheBuildFileDeclares(theToolsAndApp(`"//x:tools"`))
+		w.WhenIBuild("app")
+		w.ThenItFailsWith(`/project/BUILD:3:5: task "app": mount("tool", environment = "//x:tools"): environment ` +
+			`"//x:tools": /project/x has both BUILD and BUILD.vms; a package has one BUILD file, so remove one of ` +
+			"them (configuring //:app)")
+		w.ThenNoTargetRan()
+	})
+}
+
+// theOldPin pins an image that no pull uses, which an update removes once it is sure.
+var theOldPin = pin{"<registry>/old:v1", "v1", "sha256:" + strings.Repeat("0", 64)}
+
+// theBasePin pins the pull of base that pullOfBase("v1") declares, as GivenTheRegistryListsTags lists it.
+var theBasePin = pin{"<registry>/base:v1", "v1", "<digest of <registry>/base:v1>"}
+
+// TestToolCaches_AnUpdatePassesOverEnvironments specifies that vamos update neither fails, nor keeps or drops a pin,
+// for an environment that is bare scratch in a BUILD file, or a well-formed label that is missing, a tool cache,
+// outside the bases, or in a package whose BUILD file the loader fails to find.
+func TestToolCaches_AnUpdatePassesOverEnvironments(t *testing.T) {
+	parallelRule(t)
+	for _, example := range []struct {
+		name   string
+		mounts string // app's tool_caches
+	}{
+		{name: "a misspelled target", mounts: `[mount("tool", environment = "tols")]`},
+		{
+			name:   "a misspelled target, given by a function of ctx",
+			mounts: `lambda ctx: [mount("tool", environment = "tols")]`,
+		},
+		{name: "a tool cache", mounts: `[mount("tool", environment = "tool")]`},
+		{name: "a tool cache, given by a function of ctx", mounts: `lambda ctx: [mount("tool", environment = "tool")]`},
+		{name: "a target outside the bases", mounts: `[mount("tool", environment = "other")]`},
+		{
+			name:   "a target outside the bases, given by a function of ctx",
+			mounts: `lambda ctx: [mount("tool", environment = "other")]`,
+		},
+		{name: "bare scratch", mounts: `[mount("tool", environment = "scratch")]`},
+		{name: "a package nothing else loads", mounts: `[mount("tool", environment = "//.elsewhere:tools")]`},
+		{name: "a package with both BUILD files", mounts: `[mount("tool", environment = "//.both:tools")]`},
+	} {
+		t.Run("An update passes over "+example.name, func(t *testing.T) {
+			w := newToolCacheMistakeWorld(t)
+			w.GivenTheRegistryListsTags("<registry>/base", "v1")
+			w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+			w.GivenTheProjectHolds(files{
+				// Hidden, so that only the environment names them.
+				".elsewhere/BUILD": `
+pull(name = "elsewhere", image = "<registry>/elsewhere", tag = "v1")
+layer(name = "tools", base = "elsewhere")
+`,
+				".both/BUILD":     "",
+				".both/BUILD.vms": "",
+			})
+			w.GivenTheBuildFileDeclares(pullOfBase("v1"))
+			w.GivenTheBuildFileDeclares(`
+				tool_cache(name = "tool", path = "/cache")
+				layer(name = "tools", base = "base")
+				layer(name = "other", base = "base")
+				task(name = "app", base = "tools", tool_caches = ` + example.mounts + `, steps = [run(["true"])])
+			`)
+			w.WhenIUpdate()
+			w.ThenItSucceeds()
+			w.ThenTheLockfileIs(lockfilePinning(theBasePin))
+		})
+	}
+}
+
+// aHiddenPackageWithABadMount declares, in the hidden package .hidden, a pull of base, the tool cache "tool", the
+// layer "tools" and the layer "bad", which mounts the cache with the malformed environment ":".
+const aHiddenPackageWithABadMount = `
+	pull(name = "base", image = "<registry>/base", tag = "v1")
+	tool_cache(name = "tool", path = "/cache")
+	layer(name = "tools", base = "base")
+	layer(name = "bad", base = "base", tool_caches = [mount("tool", environment = ":")], steps = [run(["true"])])
+`
+
+// TestToolCaches_AMalformedEnvironmentIsABadMountArgument specifies that a malformed environment is a bad mount()
+// argument like any other: in a literal mount list of a target that vamos update's discovery finds in its initial
+// scan or reaches by a static edge it fails the update, and anywhere else, such as a target found only through a
+// computed edge, it leaves pin discovery uncertain, so that the update keeps the pins it can't confirm.
+func TestToolCaches_AMalformedEnvironmentIsABadMountArgument(t *testing.T) {
+	parallelRule(t)
+	t.Run("An update fails on a malformed literal environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheRegistryListsTags("<registry>/base", "v1")
+		w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+		w.GivenTheBuildFileDeclares(pullOfBase("v1"))
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "tools", base = "base")
+			task(name = "app", base = "tools", tool_caches = [mount("tool", environment = ":")],
+			     steps = [run(["true"])])
+		`)
+		w.WhenIUpdate()
+		w.ThenItFailsWith(`/project/BUILD:4:56: mount: environment ":": label ":": name must not be empty`)
+		w.ThenTheLockfileIsUnchanged()
+	})
+
+	t.Run("An update fails on a malformed literal environment of a hidden target that a static edge reaches",
+		func(t *testing.T) {
+			w := newToolCacheMistakeWorld(t)
+			w.GivenTheRegistryListsTags("<registry>/base", "v1")
+			w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+			w.GivenThePackageDeclares(".hidden", aHiddenPackageWithABadMount)
+			w.GivenTheBuildFileDeclares(`task(name = "app", base = "//.hidden:bad", steps = [run(["true"])])`)
+			w.WhenIUpdate()
+			w.ThenItFailsWith(`/project/.hidden/BUILD:4:56: mount: environment ":": label ":": name must not be empty`)
+			w.ThenTheLockfileIsUnchanged()
+		})
+
+	t.Run("An update keeps the pins for a malformed environment of a hidden target that only a computed edge reaches",
+		func(t *testing.T) {
+			w := newToolCacheMistakeWorld(t)
+			w.GivenTheRegistryListsTags("<registry>/base", "v1")
+			w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+			w.GivenThePackageDeclares(".hidden", aHiddenPackageWithABadMount)
+			w.GivenTheBuildFileDeclares(`
+				task(name = "app", base = lambda ctx: "//.hidden:bad", steps = [run(["true"])])
+			`)
+			w.WhenIUpdate()
+			w.ThenItSucceeds()
+			w.ThenTheOutputIncludes(`kept <registry>/old:v1, which no pull uses here, since "app", which ` +
+				"couldn't be configured as building it would, may use a pull that does\n")
+			w.ThenTheLockfileIs(lockfilePinning(theBasePin, theOldPin))
+		})
+
+	t.Run("An update keeps the pins for a malformed environment beside the hidden target a static edge reaches",
+		func(t *testing.T) {
+			w := newToolCacheMistakeWorld(t)
+			w.GivenTheRegistryListsTags("<registry>/base", "v1")
+			w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+			w.GivenThePackageDeclares(".hidden", aHiddenPackageWithABadMount)
+			w.GivenTheBuildFileDeclares(`task(name = "app", base = "//.hidden:tools", steps = [run(["true"])])`)
+			w.WhenIUpdate()
+			w.ThenItSucceeds()
+			w.ThenTheOutputIncludes(`kept <registry>/old:v1, which no pull uses here, since "//.hidden:bad", ` +
+				"which couldn't be configured as building it would, may use a pull that does\n")
+			w.ThenTheLockfileIs(lockfilePinning(theBasePin, theOldPin))
+		})
+}
+
+// TestToolCaches_AStarMountChecksItsEnvironmentAsTheModuleLoads specifies that a mount() call made as a top-level
+// .star module loads checks its environment's syntax then, so that a malformed one, bare scratch included, makes
+// loading the module fail wherever the mount is used: a build fails on it, and vamos update fails when its initial
+// scan or strict discovery loads the module, and is unsure of the pins when only its later sweep does.
+func TestToolCaches_AStarMountChecksItsEnvironmentAsTheModuleLoads(t *testing.T) {
+	parallelRule(t)
+	t.Run("An update loads a module with a malformed environment", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheRegistryListsTags("<registry>/base", "v1")
+		w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+		w.GivenTheProjectHolds(files{"tools.star": `bad = mount("//:tool", environment = "scratch")`})
+		w.GivenTheBuildFileDeclares(`load("//:tools.star", "bad")`)
+		w.GivenTheBuildFileDeclares(pullOfBase("v1"))
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "app", base = "base", tool_caches = lambda ctx: [bad], steps = [run(["true"])])
+		`)
+		w.WhenIUpdate()
+		w.ThenItFailsWith(`/project/tools.star:1:12: mount: environment "scratch": as a .star file is loaded, ` +
+			`labels must start with "//"`)
+		w.ThenTheLockfileIsUnchanged()
+	})
+
+	t.Run("An update passes over bare scratch in a BUILD file", func(t *testing.T) {
+		w := newToolCacheMistakeWorld(t)
+		w.GivenTheRegistryListsTags("<registry>/base", "v1")
+		w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+		w.GivenTheBuildFileDeclares(pullOfBase("v1"))
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			bad = mount("//:tool", environment = "scratch")
+			task(name = "app", base = "base", tool_caches = lambda ctx: [bad], steps = [run(["true"])])
+		`)
+		w.WhenIUpdate()
+		w.ThenItSucceeds()
+		w.ThenTheLockfileIs(lockfilePinning(theBasePin))
+	})
+
+	for _, example := range []struct {
+		name   string
+		module string // what the hidden package loads
+		output string // what the update reports of the old pin
+		pins   []pin  // what the lockfile pins after
+	}{
+		{
+			name:   "An update reaches a module with a malformed environment only through a computed edge",
+			module: `bad = mount("//:tool", environment = "scratch")`,
+			// Configuring app loads the hidden package, which loading the module fails.
+			output: `kept <registry>/old:v1, which no pull uses here, since "app", which couldn't be configured ` +
+				"as building it would, may use a pull that does\n",
+			pins: []pin{theBasePin, theOldPin},
+		},
+		{
+			name:   "An update reaches a module with a valid environment only through a computed edge",
+			module: `bad = mount("//:tool", environment = "//.hidden:tools")`,
+			output: "removed <registry>/old:v1, which no pull uses, from v1@sha256:" + strings.Repeat("0", 64),
+			pins:   []pin{theBasePin},
+		},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			w := newToolCacheMistakeWorld(t)
+			w.GivenTheRegistryListsTags("<registry>/base", "v1")
+			w.GivenTheLockfileHolds(lockfilePinning(theBasePin, theOldPin))
+			w.GivenTheProjectHolds(files{"tools.star": example.module})
+			w.GivenThePackageDeclares(".hidden", `
+				load("//:tools.star", "bad")
+				layer(name = "tools", base = "//:base", tool_caches = [bad], steps = [run(["true"])])
+			`)
+			w.GivenTheBuildFileDeclares(pullOfBase("v1"))
+			w.GivenTheBuildFileDeclares(`
+				tool_cache(name = "tool", path = "/cache")
+				task(name = "app", base = lambda ctx: "//.hidden:tools", steps = [run(["true"])])
+			`)
+			w.WhenIUpdate()
+			w.ThenItSucceeds()
+			w.ThenTheOutputIncludes(example.output)
+			w.ThenTheLockfileIs(lockfilePinning(example.pins...))
+		})
+	}
 }
 
 // TestToolCaches_AnUnnamedWorkspaceCannotMountCaches specifies that a target that mounts a cache fails to load in a
@@ -808,27 +1216,27 @@ func TestToolCaches_ACachesOwnerIsFixedByItsRuleWhenBuilt(t *testing.T) {
 	}
 }
 
+// theProbeAsAUser declares the tool cache "tool" at /cache and the task "probe", on busybox, whose step adds the user
+// builder, 1000:1000, and then, as root, the user its su names, lists /cache, as the observation "listing", and makes a
+// directory there named by its parameter "file", so that changing whom it runs as keeps its base.
+const theProbeAsAUser = `
+	tool_cache(name = "tool", path = "/cache")
+	task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
+	     steps = lambda ctx: [run(["sh", "-c", 'echo "builder:x:1000:1000::/tmp:/bin/sh" >> /etc/passwd; ' +
+	         'su root -c "echo observed listing=\\$(echo \\$(ls -A /cache)); mkdir /cache/' + ctx.file + '"'])])
+`
+
 // TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup specifies that an owner and group that haven't used a cache
 // find it empty, and that the executor never changes the owner of what another owner and group left in it.
 func TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup(t *testing.T) {
 	parallelRule(t)
 	t.Run("Changing a cache's owner gives it empty", func(t *testing.T) {
 		w := newToolCacheWorld(t)
-		w.GivenARegistry()
-		w.WhenIPush("busybox", "<registry>/nonroot:v1")
-		w.ThenItSucceeds()
-		w.GivenTheRegistrysImageRunsAs("<registry>/nonroot:v1", "1000:1000")
-		w.GivenTheBuildFileDeclares(`pull(name = "nonroot", image = "<registry>/nonroot", tag = "v1")`)
-		w.GivenTheBuildFileDeclares(`
-			tool_cache(name = "tool", path = "/cache")
-			task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; mkdir /cache/' + ctx.file])])
-		`)
+		w.GivenTheBuildFileDeclares(theProbeAsAUser)
 		w.WhenIBuild("probe", setting("file=one"))
 		w.ThenItSucceeds()
 		w.GivenTheBuildFileChanges(`path = "/cache")`, `path = "/cache", owner = "1000", group = "1000")`)
-		w.GivenTheBuildFileChanges(`base = "busybox", params`, `base = "nonroot", params`)
+		w.GivenTheBuildFileChanges(`su root`, `su builder`)
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": ""})
@@ -836,27 +1244,158 @@ func TestToolCaches_ACacheIsKeptApartForEachOwnerAndGroup(t *testing.T) {
 
 	t.Run("Changing a cache's owner back finds what it held", func(t *testing.T) {
 		w := newToolCacheWorld(t)
-		w.GivenARegistry()
-		w.WhenIPush("busybox", "<registry>/nonroot:v1")
-		w.ThenItSucceeds()
-		w.GivenTheRegistrysImageRunsAs("<registry>/nonroot:v1", "1000:1000")
-		w.GivenTheBuildFileDeclares(`pull(name = "nonroot", image = "<registry>/nonroot", tag = "v1")`)
-		w.GivenTheBuildFileDeclares(`
-			tool_cache(name = "tool", path = "/cache")
-			task(name = "probe", base = "busybox", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; mkdir /cache/' + ctx.file])])
-		`)
+		w.GivenTheBuildFileDeclares(theProbeAsAUser)
 		w.WhenIBuild("probe", setting("file=one"))
 		w.ThenItSucceeds()
 		w.GivenTheBuildFileChanges(`path = "/cache")`, `path = "/cache", owner = "1000", group = "1000")`)
-		w.GivenTheBuildFileChanges(`base = "busybox", params`, `base = "nonroot", params`)
+		w.GivenTheBuildFileChanges(`su root`, `su builder`)
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": ""})
 		w.GivenTheBuildFileChanges(`path = "/cache", owner = "1000", group = "1000")`, `path = "/cache")`)
-		w.GivenTheBuildFileChanges(`base = "nonroot", params`, `base = "busybox", params`)
+		w.GivenTheBuildFileChanges(`su builder`, `su root`)
 		w.WhenIBuild("probe", setting("file=three"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+}
+
+// aProbeOn declares the task "probe", on base, which mounts the tool cache "tool" as mount gives it, lists /cache, as
+// the observation "listing", and then writes a file there named by its parameter "file".
+func aProbeOn(base, mount string) string {
+	return fmt.Sprintf(`
+		task(
+		    name = "probe",
+		    base = %q,
+		    params = {"file": "one"},
+		    tool_caches = [%s],
+		    steps = lambda ctx: [run(["sh", "-c", 'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' +
+		        ctx.file])],
+		)
+	`, base, mount)
+}
+
+// theToolsAndTheSource declares the tool cache "tool" at /cache, the layer "tools" on busybox, and the layer "source"
+// on it, which adds the glob "code" of the project's main.go.
+const theToolsAndTheSource = `
+	tool_cache(name = "tool", path = "/cache")
+	glob(name = "code", include = ["main.go"])
+	layer(name = "tools", base = "busybox")
+	layer(name = "source", base = "tools", steps = [add("code", "/src")])
+`
+
+// TestToolCaches_ACacheIsKeptApartForEachEnvironment specifies that a standalone local executor gives each mount the
+// workspace's cache kept apart for its environment's image: the image of the target its environment names, among the
+// mounting target's bases, or else of the mounting target's base; an image that hasn't used the cache finds it empty,
+// and one that has finds what it left.
+func TestToolCaches_ACacheIsKeptApartForEachEnvironment(t *testing.T) {
+	parallelRule(t)
+	t.Run("Targets on different bases keep apart", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "alpha", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /alpha"])])
+			layer(name = "beta", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
+			` > /beta"])])
+			task(name = "on-alpha", base = "alpha", params = {"file": "one"}, tool_caches = [mount("tool")],
+			     steps = lambda ctx: [run(["sh", "-c",
+			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+			task(name = "on-beta", base = "beta", params = {"file": "one"}, tool_caches = [mount("tool")],
+			     steps = lambda ctx: [run(["sh", "-c",
+			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+		`)
+		w.WhenIBuild("on-alpha", setting("file=one"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("on-beta", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("on-alpha", setting("file=three"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	for _, example := range []struct {
+		name    string
+		mount   string // the probe's
+		listing string // what the second build lists
+	}{
+		{name: "A source change keeps a named environment's cache", mount: `mount("tool", environment = "tools")`,
+			listing: "one"},
+		{name: "A source change in the base gives the default environment's cache empty", mount: `mount("tool")`},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			w := newToolCacheWorld(t)
+			w.GivenTheProjectHolds(files{"main.go": "package main // " + testenv.NewNonce()})
+			w.GivenTheBuildFileDeclares(theToolsAndTheSource)
+			w.GivenTheBuildFileDeclares(aProbeOn("source", example.mount))
+			w.WhenIBuild("probe", setting("file=one"))
+			w.ThenItSucceeds()
+			w.GivenTheProjectHolds(files{"main.go": "package main // " + testenv.NewNonce()})
+			w.WhenIBuild("probe", setting("file=two"))
+			w.ThenItSucceeds()
+			w.ThenTheStepsObserved(observations{"listing": example.listing})
+		})
+	}
+
+	t.Run("A changed environment gives the cache empty", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheProjectHolds(files{"main.go": "package main"})
+		w.GivenTheBuildFileDeclares(theToolsAndTheSource)
+		w.GivenTheBuildFileDeclares(aProbeOn("source", `mount("tool", environment = "tools")`))
+		w.WhenIBuild("probe", setting("file=one"))
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`layer(name = "tools", base = "busybox")`,
+			`layer(name = "tools", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+				` > /tools"])])`)
+		w.WhenIBuild("probe", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+	})
+
+	t.Run("A pull names the environment", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			layer(name = "deps", base = "busybox")
+		`)
+		w.GivenTheBuildFileDeclares(aProbeOn("deps", `mount("tool", environment = "busybox")`))
+		w.WhenIBuild("probe", setting("file=one"))
+		w.ThenItSucceeds()
+		w.GivenTheBuildFileChanges(`layer(name = "deps", base = "busybox")`,
+			`layer(name = "deps", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+				` > /deps"])])`)
+		w.WhenIBuild("probe", setting("file=two"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+}
+
+// TestToolCaches_TargetsOnScratchAreKeptApartByPlatform specifies that a target on scratch, whose environment is
+// scratch by default, finds the workspace's cache kept apart for each platform: a layer's image platform, emulated or
+// not, and a task's run platform.
+func TestToolCaches_TargetsOnScratchAreKeptApartByPlatform(t *testing.T) {
+	parallelRule(t)
+	t.Run("Scratch layers for two platforms", func(t *testing.T) {
+		w := newToolCacheWorld(t)
+		w.GivenThisMachineEmulates(anotherPlatform())
+		w.GivenTheBuildFileDeclares(`
+			tool_cache(name = "tool", path = "/cache")
+			task(name = "shell", base = "busybox", source = "/out", include = ["**"], steps = [run(["sh", "-c",
+			     "set -e; mkdir -p /out/bin && cp /bin/busybox /out/bin && " +
+			     "for lib in /lib /lib64; do if [ -e $lib ]; then cp -RL $lib /out/; fi; done"])])
+			layer(name = "tools", base = "scratch", params = {"file": "one"}, tool_caches = [mount("tool")],
+			      steps = lambda ctx: [add("shell", "/"), run(["/bin/busybox", "sh", "-c",
+			          'echo "observed listing=$(echo $(/bin/busybox ls -A /cache))"; /bin/busybox touch /cache/' +
+			          ctx.file])])
+		`)
+		w.WhenIBuild("tools", setting("file=one"))
+		w.ThenItSucceeds()
+		w.ThenTheCachedResultsRecordTheToolCaches(toolCacheUses{"//:tool": {environment: "scratch/" + thisPlatform()}})
+		w.WhenIBuild("tools", setting("file=two"), forPlatform(anotherPlatform()))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("tools", setting("file=three"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": "one"})
 	})

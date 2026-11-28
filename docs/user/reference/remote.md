@@ -158,6 +158,12 @@ completed targets are restored from the cache, while in-progress targets restart
 Running coordinators acquire an exclusive lock on `--cache-dir`;
 two coordinators cannot share the same state directory.
 
+A build resumed after a restart keeps the build graph its client sent,
+so a coordinator upgraded to a Vamos whose graph version changed fails each build it resumes,
+saying which graph version that build's graph has.
+Before such an upgrade, drain the coordinator: let its builds finish, or cancel them, before stopping it,
+and resubmit any build that the upgrade interrupted.
+
 ### Joining a CI trace
 
 A coordinator that exports traces over OpenTelemetry exports each job as a trace of its own.

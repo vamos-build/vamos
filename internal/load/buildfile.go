@@ -197,9 +197,12 @@ type targetSpec struct {
 	command []string  // a layer's default command
 	// entrypoint is a layer's, if given, even empty, which graph.Layer.Entrypoint describes; nil if not given
 	entrypoint *[]string
-	source     string            // a task's directory of output
-	output     *fileSet          // a task's output, found in source; nil for a layer, or a task without output
-	mounts     []graph.ToolCache // the tool caches it mounts for its run() steps, sorted by path
+	source     string      // a task's directory of output
+	output     *fileSet    // a task's output, found in source; nil for a layer, or a task without output
+	mounts     []mountSpec // the tool caches it mounts for its run() steps, sorted by path, shared by its instances
+	// envs are an instance's environments, by mount, once bound: each among its bases, or none for its base.
+	// They are its own, never the template's, which every configuration of it shares.
+	envs []confLabel
 }
 
 // indexSpec is an index of images for several platforms, declared by a call to index():
@@ -403,11 +406,19 @@ func (w *workspace) findBuildFile(dir string) (string, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", fmt.Errorf("no BUILD or BUILD.vms file in %s", dir)
+		return "", &noBuildFileError{dir: dir}
 	case 1:
 		return found[0], nil
 	}
 	return "", fmt.Errorf("%s has both BUILD and BUILD.vms; a package has one BUILD file, so remove one of them", dir)
+}
+
+// noBuildFileError reports that a directory, which may not exist, holds no BUILD file, so that it is no package, as
+// findBuildFile finds one; other errors, such as both files, are told apart from it by its type rather than its text.
+type noBuildFileError struct{ dir string }
+
+func (e *noBuildFileError) Error() string {
+	return fmt.Sprintf("no BUILD or BUILD.vms file in %s", e.dir)
 }
 
 // checkPackageDir reports a symbolic link on the way from the workspace's root to package pkg,

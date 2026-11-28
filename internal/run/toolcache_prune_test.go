@@ -57,19 +57,21 @@ func trashIn(t *testing.T, dir string) []string {
 }
 
 // TestPruneToolCaches checks what a standalone prune removes and counts: each cache, by workspace, label, owner,
-// group and mapping, two owners under one label among them, but neither a .tmp- leftover nor a label's directory;
+// group, mapping and environment, two owners and two environments under one label among them, and one an earlier
+// version left without an environment, but neither a .tmp- leftover nor a label's directory;
 // that it deletes what an earlier prune left; and that an executor that never mounted a cache prunes, counting none.
 func TestPruneToolCaches(t *testing.T) {
 	t.Run("caches of two workspaces, a leftover and old trash", func(t *testing.T) {
 		l, dir := pruneLocal(t, false)
 		makeDirs(t, filepath.Join(dir, toolCachesDir),
-			"ws1/label1/0-0-host/data", "ws1/label1/1000-1000-host/data", "ws1/label2/0-0-host/data",
-			"ws2/label1/0-0-host/data", "ws2/label3/.tmp-1/data", "ws2/.tmp-2", "ws2/label4")
+			"ws1/label1/0-0-host-env1/data", "ws1/label1/1000-1000-host-env1/data", "ws1/label1/0-0-host-env2/data",
+			"ws1/label2/0-0-host-env1/data", "ws2/label1/0-0-host/data", "ws2/label3/.tmp-1/data", "ws2/.tmp-2",
+			"ws2/label4")
 		makeDirs(t, dir, toolCachesTrash+"old/ws/label/0-0-host/data")
 		pruned, err := l.prune(t.Context())
 		testenv.Must(t, err)
-		if pruned.ToolCaches != 4 || len(pruned.Warnings) != 0 {
-			t.Errorf("the prune counted %d tool caches, warning %q; want 4 and none", pruned.ToolCaches,
+		if pruned.ToolCaches != 5 || len(pruned.Warnings) != 0 {
+			t.Errorf("the prune counted %d tool caches, warning %q; want 5 and none", pruned.ToolCaches,
 				pruned.Warnings)
 		}
 		if _, err := os.Stat(filepath.Join(dir, toolCachesDir)); !errors.Is(err, os.ErrNotExist) {
