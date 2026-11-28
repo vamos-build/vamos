@@ -11,6 +11,7 @@ import (
 
 	"github.com/vamos-build/vamos/internal/api"
 	"github.com/vamos-build/vamos/internal/graph"
+	"github.com/vamos-build/vamos/internal/testenv"
 	"github.com/vamos-build/vamos/internal/tracing"
 )
 
@@ -202,5 +203,19 @@ func TestWatchJobOutcomeFromEvent(t *testing.T) {
 	_, _, err := watchJob(t.Context(), x, "job", events)
 	if err == nil || err.Error() != "the pull was cancelled" {
 		t.Errorf("watchJob = %v, want the outcome's failure, from its terminal event", err)
+	}
+}
+
+// TestEventPrinterGap checks the warning a gap in a job's events prints: which events were missed, and that output
+// may be among them, as a gap can fall in the middle of a target's output, rather than that the command showed it
+// whole.
+func TestEventPrinterGap(t *testing.T) {
+	var stderr bytes.Buffer
+	p := &eventPrinter{stdout: &bytes.Buffer{}, stderr: &stderr}
+	testenv.Must(t, p.handle(api.Event{Position: 0, Kind: api.EventGap, First: 2792}))
+	want := "vamos: warning: the executor no longer had the events from 0 to 2791, " +
+		"so some progress or output may not have been shown\n"
+	if stderr.String() != want {
+		t.Errorf("a gap printed %q, want %q", stderr.String(), want)
 	}
 }

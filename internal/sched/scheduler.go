@@ -1491,7 +1491,11 @@ func (s *Scheduler) replay(ctx context.Context, ref graph.Ref, log []byte) error
 	if log == nil {
 		return nil
 	}
-	out := s.output(ref)
+	return replayLog(ctx, s.output(ref), log)
+}
+
+// replayLog passes a cached action's log on to out, as the output it printed.
+func replayLog(ctx context.Context, out Output, log []byte) error {
 	return cache.ReplayLog(ctx, bytes.NewReader(log), StreamWriter{out, cache.StreamStdout},
 		StreamWriter{out, cache.StreamStderr})
 }

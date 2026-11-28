@@ -18,7 +18,10 @@ import (
 const (
 	// defaultRetention is how many of a Job's events the executor keeps for watchers:
 	// progress events are small, and a watcher that falls this far behind has stopped reading.
-	// Command output is in the log blobs too, so a gap loses no information that mattered.
+	// A cached target's replayed log comes all at once, so cache.ReplayLog joins consecutive records of a stream into
+	// few writes, each an event, lest a watcher that starts reading a moment later find its start gone;
+	// output that switches stream often still takes an event a switch, and output past defaultRetentionBytes
+	// still pushes out the oldest, so either can still leave a gap.
 	defaultRetention = 4096
 	// defaultRetentionBytes bounds the output a Job's retained events hold, since command output can be large.
 	defaultRetentionBytes = 8 << 20

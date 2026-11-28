@@ -125,31 +125,99 @@ func CheckLog(data []byte) error {
 	return ReplayLog(context.Background(), bytes.NewReader(data), io.Discard, io.Discard)
 }
 
+// replayChunk bounds the writes that ReplayLog joins records into.
+const replayChunk = 64 << 10
+
 // ReplayLog writes a log recorded by a LogRecorder to stdout and stderr, in its original order,
-// stopping between records if ctx ends.
-// A log that isn't whole fails once its good records have been written.
+// stopping at the first change of record after ctx ends, even one a write of its own ended:
+// it writes what it has read of whole records, and finishes a record it has begun writing, but begins no other.
+// It joins consecutive records of a stream into writes of up to replayChunk bytes, since a log records each write
+// of the target's process, often a line, and each write a replay makes may become an event that an executor keeps for
+// its watchers, which keep only so many; a record longer than that is written in pieces of replayChunk bytes.
+// A log that isn't whole fails once its good records, and what there is of a record cut short, have been written.
 func ReplayLog(ctx context.Context, log io.Reader, stdout, stderr io.Writer) error {
 	r := bufio.NewReader(log)
+	var pending bytes.Buffer // records of one stream, not yet written
+	var current byte         // the stream pending is for
+	var w io.Writer          // its writer
+	flush := func() error {
+		if pending.Len() == 0 {
+			return nil
+		}
+		n, err := w.Write(pending.Bytes())
+		if err == nil && n < pending.Len() {
+			err = io.ErrShortWrite
+		}
+		pending.Reset()
+		if err != nil {
+			return fmt.Errorf("replaying log: %w", err)
+		}
+		return nil
+	}
+	// fail returns err once pending is written, with the error writing it, if any, on the same line.
+	fail := func(err error) error {
+		if werr := flush(); werr != nil {
+			return fmt.Errorf("%w, and %w", err, werr)
+		}
+		return err
+	}
+	// read reads n bytes of a record into pending, failing, once what there is is written, if they aren't there.
+	// It doesn't use io.CopyN, which drops an error that comes with the last of the bytes it asks for.
+	read := func(n uint64) error {
+		m, err := io.Copy(&pending, io.LimitReader(r, int64(n)))
+		if err == nil && uint64(m) < n {
+			err = io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return fail(fmt.Errorf("reading log: %w", err))
+		}
+		return nil
+	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fail(err)
 		}
 		stream, err := r.ReadByte()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return flush()
 		} else if err != nil {
-			return err
+			return fail(fmt.Errorf("reading log: %w", err))
 		}
 		n, err := binary.ReadUvarint(r)
 		if err != nil {
-			return fmt.Errorf("reading log: %w", err)
+			return fail(fmt.Errorf("reading log: %w", err))
 		}
-		w := stdout
-		if stream == StreamStderr {
-			w = stderr
+		if stream != StreamStdout && stream != StreamStderr {
+			return fail(fmt.Errorf("reading log: a record of stream %d, which no log has", stream))
 		}
-		if _, err := io.CopyN(w, r, int64(n)); err != nil {
-			return fmt.Errorf("reading log: %w", err)
+		if n > MaxLogSize {
+			return fail(fmt.Errorf("reading log: a record of %d bytes, more than a log holds", n))
+		}
+		if stream != current || uint64(pending.Len())+n > replayChunk {
+			wrote := pending.Len() > 0
+			if err := flush(); err != nil {
+				return err
+			}
+			// The write may have ended ctx, as a watcher that has gone away does; this record is not yet read.
+			if err := ctx.Err(); wrote && err != nil {
+				return err
+			}
+			current, w = stream, stdout
+			if stream == StreamStderr {
+				w = stderr
+			}
+		}
+		for n > replayChunk {
+			if err := read(replayChunk); err != nil {
+				return err
+			}
+			if err := flush(); err != nil {
+				return err
+			}
+			n -= replayChunk
+		}
+		if err := read(n); err != nil {
+			return err
 		}
 	}
 }
