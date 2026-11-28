@@ -100,8 +100,8 @@ func New(cfg Config) (*Worker, error) {
 	}
 	w := &Worker{cfg: cfg, client: client, contain: contain, metrics: m, attempts: map[string]*running{}}
 	if contain.noMemory != nil {
-		w.logf("attempts' peak memory isn't counted, as the memory controller can't reach their cgroups, which the "+
-			"worker's cgroup must be given: %v", contain.noMemory)
+		w.logf("attempts' peak memory isn't counted, as the memory controller can't reach their cgroups: %v",
+			contain.noMemory)
 	}
 	return w, nil
 }

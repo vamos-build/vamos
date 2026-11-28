@@ -49,13 +49,106 @@ func newContainment(root string) (*containment, error) {
 	if err := os.Remove(probe); err != nil {
 		return nil, fmt.Errorf("attempts can't be contained: removing a cgroup in %s: %w", root, err)
 	}
-	// Attempts' cgroups count their peak memory only if the memory controller reaches them, which the worker's own
-	// cgroup must have been given; without it, their reports leave the peak out.
+	// Attempts' cgroups count their peak memory only if the memory controller reaches them; without it, their reports
+	// leave the peak out.
 	c := &containment{root: root}
-	if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("+memory"), 0o644); err != nil {
-		c.noMemory = err
+	if own, err := ownCgroup(); err != nil {
+		c.noMemory = err // the worker contains attempts all the same
+	} else {
+		c.noMemory = delegateMemory(filepath.Dir(root), root, own)
 	}
 	return c, nil
+}
+
+// cgroupMount is where the cgroup v2 hierarchy is mounted, which /proc/self/cgroup's paths are relative to.
+const cgroupMount = "/sys/fs/cgroup"
+
+// ownCgroup returns the directory of the cgroup that this process is in.
+func ownCgroup() (string, error) {
+	b, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return "", fmt.Errorf("finding the worker's own cgroup: %w", err)
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if path, ok := strings.CutPrefix(line, "0::"); ok {
+			return filepath.Join(cgroupMount, path), nil
+		}
+	}
+	return "", fmt.Errorf("finding the worker's own cgroup: /proc/self/cgroup names no cgroup v2 path")
+}
+
+// leafCgroup is the cgroup, beneath the worker's own, that delegateMemory moves the processes of the worker's own
+// cgroup to, as the Docker-in-Docker entrypoint does.
+const leafCgroup = "init"
+
+// delegateMemory enables the memory controller in root, the cgroup attempts' cgroups are made in, for them, and so
+// first in parent, root's parent, for root. A cgroup that holds processes can't give its children controllers, unless
+// it is the hierarchy's root, so if parent holds them and is own, the worker's own cgroup, as when the worker is a
+// container's first process in a cgroup namespace of its own, its processes move to a leaf beneath it; the processes of
+// a cgroup that isn't the worker's are left where they are. It returns why the controller can't reach root's children,
+// or nil.
+func delegateMemory(parent, root, own string) error {
+	if controllers, err := os.ReadFile(filepath.Join(root, "cgroup.controllers")); err == nil &&
+		slices.Contains(strings.Fields(string(controllers)), "memory") {
+		return enableMemory(root)
+	}
+	controllers, err := os.ReadFile(filepath.Join(parent, "cgroup.controllers"))
+	if err != nil {
+		return fmt.Errorf("reading the controllers of %s: %w", parent, err)
+	}
+	if !slices.Contains(strings.Fields(string(controllers)), "memory") {
+		return fmt.Errorf("%s wasn't given the memory controller: its cgroup.controllers lists %q, which whatever "+
+			"made it, such as the container runtime, must give it", parent, strings.TrimSpace(string(controllers)))
+	}
+	// A process that a process in parent forks while its processes move lands in parent, so the move is tried again.
+	for tries := 1; ; tries++ {
+		err := enableMemory(parent)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EBUSY) {
+			return err
+		}
+		if parent != own {
+			return fmt.Errorf("%s holds processes, so it can't give the memory controller to %s, and isn't the "+
+				"worker's own cgroup, %s, whose processes the worker would move out of it: %w", parent, root, own, err)
+		}
+		if tries == 5 {
+			return fmt.Errorf("%s still holds processes after moving them to %s %d times: %w",
+				parent, filepath.Join(parent, leafCgroup), tries-1, err)
+		}
+		if err := moveProcesses(parent, filepath.Join(parent, leafCgroup)); err != nil {
+			return err
+		}
+	}
+	return enableMemory(root)
+}
+
+// enableMemory enables the memory controller for dir's children, in its cgroup.subtree_control.
+func enableMemory(dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+memory"), 0o644); err != nil {
+		return fmt.Errorf("enabling the memory controller for the cgroups beneath %s: %w", dir, err)
+	}
+	return nil
+}
+
+// moveProcesses moves every process in the cgroup from to the cgroup to, making it; a process that exits before it
+// is moved is no longer there to move.
+func moveProcesses(from, to string) error {
+	if err := os.Mkdir(to, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("making the cgroup %s to move the processes of %s to: %w", to, from, err)
+	}
+	procs, err := os.ReadFile(filepath.Join(from, "cgroup.procs"))
+	if err != nil {
+		return fmt.Errorf("reading the processes of %s: %w", from, err)
+	}
+	for pid := range strings.FieldsSeq(string(procs)) {
+		err := os.WriteFile(filepath.Join(to, "cgroup.procs"), []byte(pid), 0o644)
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
+			return fmt.Errorf("moving process %s from %s to %s: %w", pid, from, to, err)
+		}
+	}
+	return nil
 }
 
 // path returns the cgroup of the attempt id.
