@@ -76,6 +76,8 @@ Every `TestMain` that uses buildah is `testenv.Main(m)`, which calls `buildah.In
 and `testenv.RemoveSuiteStores` after the tests; packages whose tests run a worker pass it `worker.ChildFromEnv`.
 Tests that start a worker give it `testenv.CgroupRoot(t)`, as `worker.Config`'s or `cli.Config`'s `CgroupRoot`,
 a root of the test's own, so that its worker never kills another test's attempts as leftovers.
+In a cgroup v2 devcontainer, worker tests can move the processes in the container's root cgroup into
+`/sys/fs/cgroup/init` if those processes prevent the worker from passing the memory controller to the test's cgroup.
 Table cases use keyed struct literals, one field per line.
 
 On failure, a scenario checks that no output is left with `ThenNothingIsSaved` or `ThenNothingIsExported`,
