@@ -213,8 +213,8 @@ func TestEventPrinterGap(t *testing.T) {
 	var stderr bytes.Buffer
 	p := &eventPrinter{stdout: &bytes.Buffer{}, stderr: &stderr}
 	testenv.Must(t, p.handle(api.Event{Position: 0, Kind: api.EventGap, First: 2792}))
-	want := "vamos: warning: the executor no longer had the events from 0 to 2791, so some progress and output " +
-		"weren't shown, though the build cache keeps what the targets printed\n"
+	want := "vamos: warning: the executor no longer had the events from 0 to 2791, " +
+		"so some progress or output may not have been shown\n"
 	if stderr.String() != want {
 		t.Errorf("a gap printed %q, want %q", stderr.String(), want)
 	}

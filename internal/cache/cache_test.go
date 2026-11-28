@@ -2,6 +2,8 @@ package cache
 
 import (
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -267,3 +269,62 @@ type writerFunc func(p []byte) (int, error)
 
 // Write calls the function.
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// TestReplayLogRejectsMalformed checks that a log whose record names a stream no log has, or is longer than a log
+// holds, fails as a log that isn't whole, rather than panicking or reading on through a record as headers.
+func TestReplayLogRejectsMalformed(t *testing.T) {
+	for _, example := range []struct {
+		name string
+		log  []byte
+	}{
+		{
+			name: "a record of no stream",
+			log:  []byte("\x00\x05hello"),
+		},
+		{
+			name: "a record of an unknown stream after a good one",
+			log:  []byte("\x01\x03hi\n\x07\x05hello"),
+		},
+		{
+			name: "a record longer than a log holds",
+			log:  binary.AppendUvarint([]byte{StreamStdout}, 1<<63),
+		},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			if err := CheckLog(example.log); err == nil {
+				t.Error("CheckLog took the log as whole")
+			}
+		})
+	}
+}
+
+// TestReplayLogCancelledWritesWhatItRead checks that a replay whose context ends between records still writes the
+// records it had read, as one that wrote each as it went would have, and reports why it stopped.
+func TestReplayLogCancelledWritesWhatItRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	log := []byte("\x01\x06hello\n\x01\x06world\n")
+	// The replay reads the whole log at once, and finds the context ended after its first record.
+	r := readerFunc(func(p []byte) (int, error) {
+		cancel()
+		n := copy(p, log)
+		log = log[n:]
+		if n == 0 {
+			return 0, io.EOF
+		}
+		return n, nil
+	})
+	var out bytes.Buffer
+	if err := ReplayLog(ctx, r, &out, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Errorf("ReplayLog = %v, want %v", err, context.Canceled)
+	}
+	if out.String() != "hello\n" {
+		t.Errorf("a replay cancelled after its first record wrote %q, want %q", out.String(), "hello\n")
+	}
+}
+
+// readerFunc is an io.Reader of a function.
+type readerFunc func(p []byte) (int, error)
+
+// Read calls the function.
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

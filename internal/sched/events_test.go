@@ -1,7 +1,6 @@
 package sched
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -433,10 +432,8 @@ func TestJobReplaysALongLogWhole(t *testing.T) {
 	var jobs Jobs
 	defer jobs.Stop()
 	id, err := jobs.Start(false, func(ctx context.Context, ev Events) api.Outcome {
-		// As Scheduler.replay passes on a cached target's log.
 		node := OutputFunc(func(stream byte, data []byte) { ev.Output(0, stream, data) })
-		if err := cache.ReplayLog(ctx, bytes.NewReader(data), StreamWriter{node, cache.StreamStdout},
-			StreamWriter{node, cache.StreamStderr}); err != nil {
+		if err := replayLog(ctx, node, data); err != nil {
 			return api.Outcome{Failure: &api.Failure{Message: err.Error()}}
 		}
 		return api.Outcome{}
@@ -445,7 +442,10 @@ func TestJobReplaysALongLogWhole(t *testing.T) {
 	j, err := jobs.Lookup(id)
 	testenv.Must(t, err)
 	for start := time.Now(); ; time.Sleep(time.Millisecond) {
-		if _, err := j.Result(); err == nil {
+		if outcome, err := j.Result(); err == nil {
+			if outcome.Failure != nil {
+				t.Fatalf("the replay failed: %s", outcome.Failure.Message)
+			}
 			break
 		} else if time.Since(start) > 10*time.Second {
 			t.Fatal("the job never ended")
