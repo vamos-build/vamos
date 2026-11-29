@@ -16,7 +16,10 @@ export default defineConfig({
     // Mermaid lays out labels in this font, so it must be the one the page renders them in; colors are in vamos.css.
     mermaid({
       autoTheme: true,
-      mermaidConfig: { themeVariables: { fontFamily: '"Figtree Variable", Figtree, system-ui, sans-serif' } },
+      mermaidConfig: {
+        themeVariables: { fontFamily: '"Figtree Variable", Figtree, system-ui, sans-serif', dropShadow: "none" },
+        sequence: { mirrorActors: false },
+      },
     }),
     starlight({
       title: "Vamos",

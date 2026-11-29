@@ -261,11 +261,6 @@ Because reuse updates `Used` at least weekly, any target built or reused within 
 but builds and pruning exclude each other using non-blocking kernel file locks (`flock`):
 
 ```mermaid
----
-config:
-  themeVariables:
-    dropShadow: none
----
 sequenceDiagram
     participant Client as Client (capture → finish)
     participant Dir as cache.Directory lock

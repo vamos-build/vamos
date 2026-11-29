@@ -1,85 +1,49 @@
 ---
 title: "Container builds and delivery"
-description: "Source snapshots, platform selection and emulation, and delivering images and task outputs to destinations."
+description: "Platform selection and emulation, multi-platform indexes, and delivering images and task outputs to destinations."
 ---
 
-This document describes how Vamos loads and snapshots sources, chooses execution platforms and emulation,
+This document describes how Vamos chooses execution platforms and emulation, handles multi-platform indexes,
 and delivers completed images and task outputs to their destinations in a standalone local build.
 Remote delivery over a shared cache registry and worker platform pools are covered in
 [Remote execution](remote-execution.md).
-
-## Evaluation and source snapshots
-
-Graph evaluation is lazy: packages and targets not transitively required by the command's target arguments are never
-loaded.
-The single workspace-wide scan is `vamos update`, which traverses all packages to refresh lockfile pins.
-
-During load, Vamos captures every referenced source tree into the content store before execution begins.
-An `add()` step never reads live workspace files from the host filesystem during execution.
-If a file is edited while a build is in progress, the build continues using the snapshot captured at load time,
-preserving the association between action keys and executed inputs.
-
-For the four target kinds and the artifacts they produce, see [Architecture](architecture.md#target-kinds-and-outputs);
-for execution ownership, see [run](../../internal/run/doc.go).
 
 ## Platforms and emulation
 
 Vamos distinguishes between two platforms throughout configuration, execution, and delivery:
 
-- The **execution platform** (`EXEC_PLATFORM`) identifies the environment executing build commands.
-- The **target platform** describes the OS and architecture of the resulting container image.
+- The **execution platform** (`EXEC_PLATFORM`) is the OS and architecture of the machine executing build commands
+  natively.
+- The **target platform** is the OS and architecture of the image or artifact being produced.
 
-### Selecting the execution platform
+This separation supports three ways of building a target:
 
-The execution platform is a single graph-wide configuration chosen before loading begins from the platforms advertised
-in `api.Capabilities.Platforms`.
-Because it controls how `EXEC_PLATFORM` rules configure, it directly determines action keys and cache identity.
+- **Native build**: a layer or task runs on the execution platform without emulation and produces an artifact for that
+  same platform (for example, a C/C++ compiler running on `linux/amd64` to build a `linux/amd64` binary).
+- **Emulated build**: a layer or task runs on the execution platform under emulation to produce an artifact for a
+  different platform when its tools cannot cross-compile (for example, running `apt-get` inside a `linux/arm64` image
+  on an `amd64` host).
+- **Cross-compilation**: a task configured with `platform = EXEC_PLATFORM` runs natively on the execution platform
+  without emulation and uses a cross-compiler (such as Go or C/C++, as in
+  [golang-cli/BUILD](../../examples/golang-cli/BUILD)) to produce outputs for a different target platform, which a
+  target-platform layer then adds.
 
-```mermaid
-flowchart TD
-    start(["choose execution platform"]) --> flag{"--exec-platform?"}
-    flag -- "given" --> offered1{"executor<br/>offers it?"}
-    offered1 -- "yes" --> use1["use it"]
-    offered1 -- "no" --> refuse1["refused, listing<br/>those offered"]
-    flag -- "no" --> def{"executor default<br/>set and offered?"}
-    def -- "yes" --> use2["use it"]
-    def -- "no" --> host{"executor offers<br/>this machine's?"}
-    host -- "yes" --> use3["use this machine's"]
-    host -- "no" --> count{"how many<br/>offered?"}
-    count -- "one" --> only["use it"]
-    count -- "none" --> refuse2["refused: nothing<br/>to run commands on"]
-    count -- "several" --> refuse3["refused: choose one<br/>with --exec-platform"]
-```
+### Local execution and emulation
+
+In a standalone local build, the executor offers only the host's own platform, so `EXEC_PLATFORM` is always the host
+platform (unless `--exec-platform` asks for another platform, which is refused).
+Because there is only one machine, each action runs locally according to its target platform and whether it executes
+commands:
+
+- **Host target platform**: runs natively.
+- **Foreign target platform, no commands** (for example, an `add()`-only layer): assembles the image directly without
+  emulation.
+- **Foreign target platform, with commands**: runs under `binfmt_misc` emulation and records emulation in
+  `Provenance`.
+  The local executor does not require `--emulate` opt-in, running foreign commands whenever a kernel emulator handler
+  is available.
 
 In a local build, the executor offers the host's own platform, so the host platform is selected automatically.
-
-### Where an action runs
-
-After loading completes, `Scheduler.runPlatform` chooses where each individual action runs,
-recording it in `sched.Request.RunPlatform` (outside the action key):
-
-```mermaid
-flowchart TD
-    action(["action for an image of platform P"])
-    action --> native{"Executor runs P natively?<br/>(Options.Native, Options.Offered)"}
-    native -- "yes" --> onP["prefers P"]
-    native -- "no" --> onExec["prefers the execution platform"]
-    onP --> cmdsP{"Runs commands?"}
-    onExec --> cmds{"Runs commands?"}
-    cmdsP -- "no" --> any["runs on the preferred platform<br/>(or any available platform)"]
-    cmds -- "no" --> any
-    cmdsP -- "yes" --> runP["runs natively on P"]
-    cmds -- "yes" --> emu["commands run emulated"]
-    emu --> permit{"Emulation opt-in<br/>required?"}
-    permit -- "no (local executor)" --> runemu["runs, provenance records emulation"]
-    permit -- "yes, and --emulate given" --> runemu
-    permit -- "yes, not given" --> refuse["target refused<br/>before running"]
-```
-
-The local executor does not require `--emulate` opt-in, executing foreign-architecture commands locally whenever a
-kernel emulator handler is available.
-For multi-platform worker pools and coordinator opt-in rules, see
-[Remote execution](remote-execution.md#platforms-and-emulation).
 
 ### Multi-platform indexes and single-image destinations
 
@@ -94,10 +58,8 @@ in [load](../../internal/load/doc.go).
 
 ### Emulation and binfmt_misc
 
-Cross-compilation and emulated binary execution are distinct mechanisms.
-Where possible, prefer native cross-compilation toolchains
-(as in [golang-cli/BUILD](../../examples/golang-cli/BUILD)).
-When `run()` steps execute foreign binaries directly, execution relies on the Linux kernel's `binfmt_misc` facility.
+When `run()` steps execute foreign binaries directly (the emulated build case above) rather than cross-compiling,
+execution relies on the Linux kernel's `binfmt_misc` facility.
 
 `binfmt_misc` handlers belong to the host kernel rather than individual containers:
 

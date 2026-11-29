@@ -13,13 +13,6 @@ It shows two of the ways a build can finish: push to a registry, or write files 
 Vamos can also save an image archive and load into Docker.
 
 ```mermaid
----
-config:
-  themeVariables:
-    dropShadow: none
-  sequence:
-    mirrorActors: false
----
 sequenceDiagram
    actor client as Client
    participant disk@{ "type" : "database" } as Local disk
@@ -73,7 +66,7 @@ remote execution and observability each layer on top in a dedicated page.
    Explains the four stores (content, record, container, and tool caches), action keys, image identity,
    lockfile pins, target history, and local pruning.
 3. [Container builds and delivery](container-builds.md):
-   Covers lazy loading and source snapshots, platforms and emulation,
+   Covers platforms, emulation, multi-platform indexes,
    and delivering images and task outputs to Docker, archives, registries, and directories.
 4. [Client/executor protocol](execution-protocol.md):
    Defines the `api.Executor` boundary contract, job types, and the end-to-end local build sequence.

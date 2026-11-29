@@ -44,7 +44,10 @@ flowchart LR
 
 Load produces the build plan in four stages before handing off to the executor:
 
-1. **Declare**: evaluates each needed `BUILD` file to record its target declarations without resolving dependencies yet.
+1. **Declare**: lazily evaluates each needed `BUILD` file to record its target declarations without resolving
+   dependencies yet.
+   Packages and targets not transitively required by the command are never loaded; the single workspace-wide scan is
+   `vamos update`, which traverses all packages to refresh lockfile pins.
 2. **Configure**: evaluates each reachable target under each [configuration](../user/reference/configuration.md)—its
    target platform and parameter values (for example, `linux/amd64` vs `linux/arm64`, or different `params` passed
    through `dep()`).
@@ -54,6 +57,8 @@ Load produces the build plan in four stages before handing off to the executor:
    pinned base image digests from `vamos.lock`.
 4. **Capture**: reads every `glob()`'s matched files from disk, stores them as immutable file trees in the content
    store, and records only each tree's content digest in the graph.
+   Because `add()` steps read only these load-time snapshots, editing a file mid-build does not affect a running build
+   or break the match between action keys and executed inputs.
 
 The serialized graph and the content store form the boundary between load and run.
 No Starlark values, open file descriptors, or in-memory loader structures cross to the executor,

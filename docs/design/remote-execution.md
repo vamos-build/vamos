@@ -127,16 +127,56 @@ flowchart LR
 
 ### Platforms and emulation
 
-- **Default execution platform**: Coordinators should configure `--default-exec-platform` so clients connecting from
-  different host architectures select the same `EXEC_PLATFORM` and share action keys for architecture-independent
-  tasks.
-- **Native worker dispatch**: A coordinator advertises all platforms configured with `--offer` or served by
-  registered workers.
-  Command-running actions for native platforms run natively on matching workers rather than on the execution platform.
-- **Emulation opt-in**: On a coordinator, `sched.Options.OptIn` requires explicit client permission via `--emulate`
-  (`api.GraphRequest.Emulate`) before starting an emulated attempt.
-- **Emulator discovery**: Workers inspect `/proc/sys/fs/binfmt_misc` at startup solely to report which foreign
-  architectures their host kernel can emulate when registering with the coordinator.
+A coordinator can serve multiple worker architectures at once, advertising every platform configured with `--offer`
+or served by a registered worker in `api.Capabilities.Platforms`.
+
+**Choosing the execution platform.** Before loading begins, the client picks one graph-wide `EXEC_PLATFORM` from the
+platforms the coordinator offers.
+Coordinators should configure `--default-exec-platform` so clients connecting from different host architectures pick
+the same `EXEC_PLATFORM` and share action keys for architecture-independent tasks:
+
+```mermaid
+flowchart TD
+    start(["choose execution platform"]) --> flag{"--exec-platform?"}
+    flag -- "given" --> offered1{"coordinator<br/>offers it?"}
+    offered1 -- "yes" --> use1["use it"]
+    offered1 -- "no" --> refuse1["refused, listing<br/>those offered"]
+    flag -- "no" --> def{"--default-exec-platform<br/>set and offered?"}
+    def -- "yes" --> use2["use it"]
+    def -- "no" --> host{"coordinator offers<br/>client's host platform?"}
+    host -- "yes" --> use3["use client's host platform"]
+    host -- "no" --> count{"how many<br/>offered?"}
+    count -- "one" --> only["use it"]
+    count -- "none" --> refuse2["refused: nothing<br/>to run commands on"]
+    count -- "several" --> refuse3["refused: choose one<br/>with --exec-platform"]
+```
+
+**Routing each action to a worker pool.** After loading completes, `Scheduler.runPlatform` sets
+`sched.Request.RunPlatform` (outside the action key) to pick which worker pool handles each action.
+Command-running actions for an offered platform run natively on workers of that platform;
+command-free actions (such as `add()`-only layers) prefer a worker of their `RunPlatform` for layer locality,
+falling back to any registered worker if none is available.
+Emulated actions require explicit client opt-in via `--emulate` (`sched.Options.OptIn` / `api.GraphRequest.Emulate`):
+
+```mermaid
+flowchart TD
+    action(["action for target platform P"])
+    action --> native{"Coordinator offers P natively?<br/>(Options.Native, Options.Offered)"}
+    native -- "yes" --> onP["RunPlatform = P<br/>(prefers a worker of P)"]
+    native -- "no" --> onExec["RunPlatform = EXEC_PLATFORM<br/>(prefers an exec-platform worker)"]
+    onP --> cmdsP{"Runs commands?"}
+    onExec --> cmds{"Runs commands?"}
+    cmdsP -- "no" --> any["runs on a preferred worker,<br/>or any worker if none is registered"]
+    cmds -- "no" --> any
+    cmdsP -- "yes" --> runP["runs natively on a worker of P"]
+    cmds -- "yes" --> emu["must run emulated on<br/>an exec-platform worker"]
+    emu --> permit{"--emulate given?"}
+    permit -- "yes" --> runemu["runs emulated, provenance records emulation"]
+    permit -- "no" --> refuse["target refused before running"]
+```
+
+Workers inspect `/proc/sys/fs/binfmt_misc` at startup solely to report which foreign architectures their host kernel
+can emulate when registering with the coordinator.
 
 ### Scheduling, demand, and pruning
 
