@@ -508,6 +508,61 @@ func TestToolCaches_AWorkerStartedWithToolCachesKeepsEachWorkspacesCaches(t *tes
 	})
 }
 
+// TestToolCaches_ACoordinatorsPruneGivesWorkersCachesEmpty specifies that after vamos prune on a coordinator succeeds,
+// every worker started with --tool-caches gives the attempts it then runs caches that hold nothing written before the
+// prune, whether or not the worker was running during it, and that the prune's report counts no tool caches, since the
+// coordinator removes none itself.
+func TestToolCaches_ACoordinatorsPruneGivesWorkersCachesEmpty(t *testing.T) {
+	parallelRule(t)
+	t.Run("A build after a coordinator prune starts with empty caches", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("probe", setting("file=before"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"}) // what the prune is to discard
+		w.GivenTheCoordinatorHasSettled()
+		w.WhenIPrune(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheOutputIncludes(" files and ")
+		w.ThenTheOutputIncludes(" target histories from the build cache, and ")
+		w.ThenTheOutputIncludes(" image tags from the cache repository\n")
+		w.ThenTheOutputDoesNotInclude("tool caches")
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "two"})
+	})
+
+	t.Run("A worker that was stopped during the prune starts with empty caches", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("probe", setting("file=before"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"}) // what the prune is to discard
+		w.WhenTheWorkerIsStopped()
+		w.GivenTheCoordinatorHasSettled()
+		w.WhenIPrune(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenTheWorkerIsStarted()
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "two"})
+	})
+}
+
 // TestToolCaches_AWorkerGivesARequestWithoutAValidWorkspaceNameEmptyCaches specifies that a worker started with
 // --tool-caches gives every cache empty to an attempt whose request names no workspace, or a name that breaks the rules
 // a workspace name follows, and doesn't fail the attempt for it, so that a request builds the same on every worker of
@@ -2008,7 +2063,8 @@ func TestToolCaches_ALocalCoordinatorsPruneLeavesToolCaches(t *testing.T) {
 		w.GivenALocalCoordinator()
 		w.WhenIPrune(onTheCoordinator("<coordinator>"))
 		w.ThenItSucceeds()
-		w.ThenTheOutputIncludes(", 0 tool caches and")
+		w.ThenTheOutputIncludes("target histories from the build cache, and")
+		w.ThenTheOutputDoesNotInclude("tool caches")
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": "one"})

@@ -163,8 +163,10 @@ other workers, and `vamos coordinator --local`, give every cache empty.
 which its steps share and which are discarded when it finishes;
 a result made with a warm cache is still reused, as is an attempt of another build already running with one,
 and `--no-tool-caches --rebuild` reruns the named targets cold.
-[`vamos prune`](../cache.md#storage-and-pruning) deletes every workspace's caches,
+A standalone [`vamos prune`](../cache.md#storage-and-pruning) deletes every workspace's caches,
 though a prune of `vamos coordinator --local` leaves them.
+A prune of a coordinator deletes none itself: each worker that keeps caches starts them empty from its next
+assignment or registration, and only then sets the earlier ones aside and deletes them.
 
 Some tools can break the assertion:
 

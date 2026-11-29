@@ -1713,9 +1713,11 @@ func (inv *invocation) prune() error {
 	for _, w := range p.Warnings {
 		inv.warn(errors.New(w))
 	}
+	// A coordinator removes no tool caches itself: its workers' caches hold nothing written before the prune from
+	// their next attempt, which it can't count, and a local coordinator leaves the standalone builds' caches.
 	if inv.opts.coordinator != "" {
-		return inv.printf("Removed %d results, %d files, %d tool caches and %d target histories from the build cache, "+
-			"and %d image tags from the cache repository\n", p.Results, p.Blobs, p.ToolCaches, p.Histories, p.Tags)
+		return inv.printf("Removed %d results, %d files and %d target histories from the build cache, "+
+			"and %d image tags from the cache repository\n", p.Results, p.Blobs, p.Histories, p.Tags)
 	}
 	return inv.printf("Removed %d images from the container store, and %d results, %d files, %d tool caches and %d "+
 		"target histories from the build cache\n", p.Images, p.Results, p.Blobs, p.ToolCaches, p.Histories)

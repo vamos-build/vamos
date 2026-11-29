@@ -154,17 +154,17 @@
 
 ## 3. A coordinator's prune reaches workers' caches
 
-- [ ] 3.1 Drop the tool-cache count from the coordinator branch of the CLI's prune report,
+- [x] 3.1 Drop the tool-cache count from the coordinator branch of the CLI's prune report,
       which `vamos coordinator --local` shares.
       Verify with the existing coordinator prune scenarios,
       and the local coordinator's in `tool_caches_test.go` that expects `0 tool caches`, updated to the new line.
-- [ ] 3.2 Add feature steps to stop the scenario's worker and start it again on the same stores,
+- [x] 3.2 Add feature steps to stop the scenario's worker and start it again on the same stores,
       and the scenarios of "A coordinator's prune gives workers' caches empty",
       including a third build that sees only what was written after the prune, and,
       for the worker stopped through the prune, a third build that sees the second's marker,
       showing it keeps caches again.
-      Verify with `go test ./internal/features -run TestRemote` passing with buildah.
-- [ ] 3.3 Update `docs/user/reference/cache.md`,
+      Verify with `go test ./internal/features -run 'TestToolCaches_ACoordinatorsPrune|TestRemote'` passing with buildah.
+- [x] 3.3 Update `docs/user/reference/cache.md`,
       `docs/user/reference/cli/prune.md` and `docs/user/reference/remote.md` to say that after a coordinator prune,
       workers' caches hold nothing written before it from their next attempt,
       unless the record store is restored to a state from before the prune,

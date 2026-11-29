@@ -141,14 +141,44 @@ because partial writes may have already occurred.
 
 ### Tool caches on workers
 
-Workers give every [tool cache](build/tool-cache.md) empty, whatever the build asks:
+A worker started without [`--tool-caches`](cli/worker.md#tool-caches) gives every [tool cache](build/tool-cache.md)
+empty, whatever the build asks:
 each attempt mounts empty directories of its own, deleted when it ends,
 so a `BUILD` file that mounts caches builds the same on a coordinator as locally, only without the speedup.
 A worker that crashed deletes what its attempts left when it starts again.
+A worker started with `--tool-caches` keeps each workspace's caches beside its container store, in
+`vamos/worker-tool-caches/` beside its graph root, under the coordinator's current cache epoch,
+which every [prune](#remote-cache-pruning) of the coordinator changes;
+a worker whose graph root moves leaves its old caches there, to be deleted by hand.
 The worker renews an attempt's lease while its runner deletes its caches;
 but after a subprocess crashes, or the worker stops it with a report still to send,
 deleting large caches it left can delay that report past the lease,
 and the coordinator then counts the attempt as lost, retrying it while `--retries` allows and failing it otherwise.
+
+Nothing bounds how large a worker's caches grow.
+When the volume that holds its container store fills, the worker's attempts that write to it fail,
+and the coordinator doesn't retry them elsewhere, since the worker isn't lost.
+To recover, prune the coordinator: the worker sets aside its earlier caches, and deletes them in the background,
+starting with its first assignment or registration after the prune that carries the new cache epoch,
+so a worker that gets no work, as a full one that the pool's other workers keep ahead of, reclaims its space only once
+it is restarted, and registers again; until the delete is done, its attempts that write can still fail.
+A registration carries no epoch when the coordinator can't read it, as the coordinator's log then says,
+and the worker then waits for an assignment that does.
+A prune leaves workers' container stores, so a volume that images fill needs to be grown, where its storage class
+allows it, or replaced.
+
+The coordinator keeps the cache epoch with its records, in `--cache-dir`, as `epoch-<generation>/`.
+If a crash leaves one damaged, the coordinator warns once for each generation that workers keep no tool caches,
+until the next prune; to clear it without losing results, stop the coordinator, remove that `epoch-<generation>`
+directory, and start it again.
+A record store is restored by replacing the whole of `--cache-dir` while the coordinator is stopped.
+A store restored to before a prune names the cache epoch it had then, and workers that still hold that epoch's caches
+give them to their attempts again, with whatever was written to them since.
+A worker stopped while it deleted that epoch in place may have left part of it, so stop the workers that keep caches
+before the restored coordinator starts, since a running worker registers again on its own;
+read the restored epoch's ID from `--cache-dir`'s `epoch-<generation>/id`,
+delete the directory of that ID beneath each worker's `vamos/worker-tool-caches/<digest of its graph root>/`,
+and only then start the workers.
 
 ### Coordinator state and restarts
 
@@ -182,6 +212,16 @@ Run `vamos prune --coordinator <URL>` to prune the remote cache:
 - Removes coordinator build records and uploaded workspace files.
 - Deletes all cached layer tags from the cache repository (dedicate this repository to the Vamos cache).
 - Preserves recorded tag resolutions and cached upstream layers in the pull-through cache.
+- Gives every worker started with `--tool-caches` empty caches from its next attempt,
+  whether or not it was running during the prune:
+  the attempts it then runs see nothing written before the prune,
+  unless the coordinator's record store is restored to a state from before it.
+  The coordinator removes no tool caches itself, so its report counts none,
+  and it leaves workers' container stores alone.
+
+```text
+Removed 12 results, 40 files and 0 target histories from the build cache, and 5 image tags from the cache repository
+```
 
 The cache repository registry must have deletion enabled.
 Storage space in the registry is reclaimed when the registry's garbage collection runs.

@@ -406,8 +406,8 @@ func (w *world) GivenACoordinatorWithTwoWorkers(args ...string) {
 
 // startCoordinatorWithWorkers starts a coordinator, with args, and n workers of capacity slots, each with workerArgs,
 // as GivenACoordinatorWithAWorker says; with more than one, each through a workerLine, and, if older, through a line
-// that makes the coordinator one from before cache epochs. A single worker can be restarted, by
-// WhenTheWorkerIsStoppedAndStartedAgain.
+// that makes the coordinator one from before cache epochs. A single worker can be stopped and started again, by
+// WhenTheWorkerIsStopped, WhenTheWorkerIsStarted and WhenTheWorkerIsStoppedAndStartedAgain.
 func (w *world) startCoordinatorWithWorkers(n, capacity int, args, workerArgs []string, older bool) {
 	w.t.Helper()
 	w.hasNoCoordinator()
@@ -477,27 +477,57 @@ func (w *world) startCoordinatorWithWorkers(n, capacity int, args, workerArgs []
 		}
 		worker, stop := start()
 		if n == 1 {
-			w.restartWorker = func() {
+			running := true
+			w.stopWorker = func() {
 				w.t.Helper()
+				if !running {
+					w.t.Fatal("the worker is stopped already")
+				}
 				stop()
 				if err := worker.wait(w.t, time.Minute); err != nil {
 					w.t.Fatalf("the worker ended with %v", err)
 				}
+				running = false
+			}
+			w.startWorker = func() {
+				w.t.Helper()
+				if running {
+					w.t.Fatal("the worker runs already")
+				}
 				worker, stop = start()
+				running = true
 			}
 		}
 	}
 }
 
-// WhenTheWorkerIsStoppedAndStartedAgain stops the worker that GivenACoordinatorWithAWorkerStartedWith started, as an
-// interrupt does, and starts it again, with the same arguments, on the same stores, waiting until it has registered.
-// It stops the scenario if the worker ended with an error, or no step started a single worker.
+// WhenTheWorkerIsStopped stops the worker that GivenACoordinatorWithAWorkerStartedWith started, as an interrupt does,
+// and waits for it to end. It stops the scenario if the worker ended with an error, or no step started a single
+// worker, or it is stopped already.
+func (w *world) WhenTheWorkerIsStopped() {
+	w.t.Helper()
+	if w.stopWorker == nil {
+		w.t.Fatal("no Given step started a single worker to stop")
+	}
+	w.stopWorker()
+}
+
+// WhenTheWorkerIsStarted starts the worker that WhenTheWorkerIsStopped stopped again, with the same arguments, on the
+// same stores, and waits until it has registered. It stops the scenario if no worker was stopped.
+func (w *world) WhenTheWorkerIsStarted() {
+	w.t.Helper()
+	if w.startWorker == nil {
+		w.t.Fatal("no Given step started a single worker to start again")
+	}
+	w.startWorker()
+}
+
+// WhenTheWorkerIsStoppedAndStartedAgain stops the worker and starts it again, as WhenTheWorkerIsStopped and
+// WhenTheWorkerIsStarted do.
 func (w *world) WhenTheWorkerIsStoppedAndStartedAgain() {
 	w.t.Helper()
-	if w.restartWorker == nil {
-		w.t.Fatal("no Given step started a single worker to restart")
-	}
-	w.restartWorker()
+	w.WhenTheWorkerIsStopped()
+	w.WhenTheWorkerIsStarted()
 }
 
 // newOlderCoordinatorLine starts a line to the coordinator at address that makes it, to a worker, one from before
