@@ -1,12 +1,80 @@
 {{- /*
-The workers: a Deployment per pool, each of one platform, on nodes of that platform.
-They run privileged, as buildah needs, with a container store of their own in an emptyDir, and make a cgroup for
-each attempt beneath their container's cgroup, which a privileged container may write.
+The workers: a pool of each platform, on nodes of that platform.
+They run privileged, as buildah needs, and make a cgroup for each attempt beneath their container's cgroup, which a
+privileged container may write.
+A pool keeps its container store in an emptyDir, and is a Deployment, unless workers.persistence.enabled: then it is a
+StatefulSet that gives each worker a volume claim of its own for the store, and its tool caches, with a headless
+Service, both named as DNS labels, and a component label of its own, so that while a switch runs both controllers,
+neither selects the other's pods.
 */}}
 {{- $defaults := omit .Values.workers "pools" }}
+{{- $fullname := include "vamos.fullname" . }}
+{{- /*
+What else the chart makes, which a persistent pool's names and label must not equal: every component label, and the
+names of the Services and StatefulSets, by kind.
+*/}}
+{{- /* Every Service the chart makes has a StatefulSet of the same name, so one map serves both kinds. */}}
+{{- $components := dict "coordinator" "the coordinator" }}
+{{- $names := dict (printf "%s-coordinator" $fullname) "the coordinator" }}
+{{- if .Values.cacheRegistry.enabled }}
+{{- $_ := set $components "registry" "the cache registry" }}
+{{- $_ := set $names (printf "%s-registry" $fullname) "the cache registry" }}
+{{- end }}
+{{- range $name, $cache := .Values.pullThrough.caches }}
+{{- if $cache.enabled }}
+{{- $what := printf "the pull-through cache %s" $name }}
+{{- $_ := set $components $name $what }}
+{{- $_ := set $names (printf "%s-%s" $fullname $name) $what }}
+{{- end }}
+{{- end }}
+{{- $pools := list }}
 {{- range $name, $pool := .Values.workers.pools }}
 {{- if $pool }}{{/* a pool set to null is turned off */}}
 {{- $w := mergeOverwrite (deepCopy $defaults) (deepCopy $pool) }}
+{{- $persistence := $w.persistence | default dict }}
+{{- $persistent := include "vamos.on" $persistence.enabled | eq "true" }}
+{{- $component := printf "worker-%s" $name }}
+{{- if $persistent }}
+{{- $component = include "vamos.dnsLabel" (dict "s" (printf "%s-persistent" $component) "max" 63) }}
+{{- end }}
+{{- $pools = append $pools (dict "name" $name "w" $w "component" $component "persistent" $persistent) }}
+{{- if not $persistent }}
+{{- $_ := set $components $component (printf "the worker pool %s" $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* A persistent pool's label, and its names, against everything else, other persistent pools included. */}}
+{{- range $p := $pools }}
+{{- if $p.persistent }}
+{{- $what := printf "the persistent worker pool %s" $p.name }}
+{{- with get $components $p.component }}
+{{- fail (printf "workers.pools.%s: its component label %s is also %s's; rename one of them" $p.name $p.component .) }}
+{{- end }}
+{{- $_ := set $components $p.component $what }}
+{{- /*
+The names: <fullname>-worker-<pool>, as the Deployment's, with the pool's part made a DNS label of at most 30
+characters, which leaves the release's part room enough to be told;
+and where the whole is longer than 52, the release's part cut short and a hash of the whole added before the pool's,
+so that the pool can still be told in kubectl get.
+*/}}
+{{- $suffix := include "vamos.dnsLabel" (dict "s" (printf "worker-%s" $p.name) "max" 30) }}
+{{- $made := printf "%s-%s" $fullname $suffix }}
+{{- if gt (len $made) 52 }}
+{{- $made = printf "%s-%s-%s" ($fullname | trunc (sub 52 (add (len $suffix) 10) | int) | trimSuffix "-")
+  (sha256sum (printf "%s-worker-%s" $fullname $p.name) | trunc 8) $suffix }}
+{{- end }}
+{{- with get $names $made }}
+{{- fail (printf "workers.pools.%s: its Service and StatefulSet %s are also %s's; rename one of them" $p.name $made
+  .) }}
+{{- end }}
+{{- $_ := set $names $made $what }}
+{{- $_ := set $p "made" $made }}
+{{- end }}
+{{- end }}
+{{- range $p := $pools }}
+{{- $name := $p.name }}
+{{- $w := $p.w }}
+{{- $component := $p.component }}
 {{- if not $w.platform }}
 {{- fail (printf "workers.pools.%s.platform is required, such as linux/amd64" $name) }}
 {{- end }}
@@ -14,12 +82,65 @@ each attempt beneath their container's cgroup, which a privileged container may 
 {{- if lt (len $platform) 2 }}
 {{- fail (printf "workers.pools.%s.platform %s: want os/arch, such as linux/amd64" $name $w.platform) }}
 {{- end }}
-{{- $component := printf "worker-%s" $name }}
+{{- if $p.persistent }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $p.made }}
+  labels:
+    {{- include "vamos.labels" $ | nindent 4 }}
+    {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $p.made }}
+  labels:
+    {{- include "vamos.labels" $ | nindent 4 }}
+    {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  serviceName: {{ $p.made }}
+  podManagementPolicy: Parallel
+  replicas: {{ $w.replicas }}
+  selector:
+    matchLabels:
+      {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 6 }}
+  {{- with ($w.persistence | default dict).retention }}
+  persistentVolumeClaimRetentionPolicy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    {{- include "vamos.workerPod" (dict "root" $ "w" $w "component" $component "platform" $platform
+      "persistent" true) | nindent 4 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: containers
+        labels:
+          {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 10 }}
+      spec:
+        {{- /* Defaulted where missing, as values reused from a chart before persistence hold none of them. */}}
+        {{- $claim := dict "size" "50Gi" "accessModes" (list "ReadWriteOnce") }}
+        {{- range $key, $value := $w.persistence }}
+        {{- if not (kindIs "invalid" $value) }}
+        {{- if and (has $key (list "size" "accessModes")) (empty $value) }}
+        {{- fail (printf "workers.persistence.%s, or workers.pools.%s.persistence.%s, is empty; give one, or %s"
+          $key $name $key "leave it out for the default") }}
+        {{- end }}
+        {{- $_ := set $claim $key $value }}
+        {{- end }}
+        {{- end }}
+        {{- include "vamos.pvcSpec" $claim | nindent 8 }}
+{{- else }}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "vamos.fullname" $ }}-{{ $component }}
+  name: {{ $fullname }}-{{ $component }}
   labels:
     {{- include "vamos.labels" $ | nindent 4 }}
     {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
@@ -29,97 +150,110 @@ spec:
     matchLabels:
       {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 6 }}
   template:
-    metadata:
-      labels:
-        {{- include "vamos.labels" $ | nindent 8 }}
-        {{- include "vamos.selectorLabels" (dict "root" $ "component" $component) | nindent 8 }}
-        {{- with $w.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      annotations:
-        {{- /* The pool's own annotations, and the registries' checksum, which a change of them restarts the pool by. */}}
-        {{- $annotations := deepCopy ($w.podAnnotations | default dict) }}
-        {{- $_ := set $annotations "checksum/registries"
-              (include (print $.Template.BasePath "/registries-configmap.yaml") $ | sha256sum) }}
-        {{- toYaml $annotations | nindent 8 }}
-    spec:
-      automountServiceAccountToken: false
-      {{- with $.Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      terminationGracePeriodSeconds: {{ $w.terminationGracePeriodSeconds }}
-      containers:
-        - name: worker
-          image: {{ include "vamos.image" $ }}
-          imagePullPolicy: {{ $.Values.image.pullPolicy }}
-          # Kubernetes runs a privileged container in the node's cgroup namespace, where /sys/fs/cgroup is the node's
-          # whole hierarchy: workers on one node would share /sys/fs/cgroup/vamos, each taking the others' attempts
-          # for its own leftovers, and attempts would run outside the pod's cgroup and its limits. A cgroup namespace
-          # of the worker's own, rooted at its container's cgroup and mounted over /sys/fs/cgroup, gives it what Docker
-          # gives it: its own cgroup as the root.
-          command:
-            - unshare
-            - --cgroup
-            - --mount
-            - --
-            - sh
-            - -c
-            - mount -t cgroup2 cgroup2 /sys/fs/cgroup && exec vamos "$@"
-            - vamos
-          args:
-            - worker
-            - --capacity={{ $w.capacity }}
-            {{- with $w.extraArgs }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          env:
-            - name: VAMOS_COORDINATOR
-              value: {{ include "vamos.coordinatorURL" $ }}
-            - name: CONTAINERS_REGISTRIES_CONF
-              value: /etc/vamos/registries.conf
-            {{- if $w.authSecret }}
-            {{- include "vamos.authEnv" (dict "secret" $w.authSecret) | nindent 12 }}
-            {{- end }}
-            {{- with include "vamos.telemetryEnv" (dict "root" $ "role" "worker" "extraEnv" $w.extraEnv) | trim }}
-            {{- . | nindent 12 }}
-            {{- end }}
-            {{- with $w.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          securityContext:
-            privileged: true
-          {{- with $w.resources }}
-          resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          volumeMounts:
-            - name: containers
-              mountPath: /var/lib/containers
-            {{- include "vamos.registriesMount" $ | nindent 12 }}
-            {{- if $w.authSecret }}
-            {{- include "vamos.authMount" (dict "secret" $w.authSecret) | nindent 12 }}
-            {{- end }}
-      volumes:
-        - name: containers
-          emptyDir: {{- include "vamos.emptyDir" $w.containerStore | nindent 12 }}
-        {{- include "vamos.registriesVolume" $ | nindent 8 }}
-        {{- if $w.authSecret }}
-        {{- include "vamos.authVolume" (dict "secret" $w.authSecret) | nindent 8 }}
-        {{- end }}
-      nodeSelector:
-        kubernetes.io/os: {{ index $platform 0 }}
-        kubernetes.io/arch: {{ index $platform 1 }}
-        {{- with $w.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- with $w.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with $w.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+    {{- include "vamos.workerPod" (dict "root" $ "w" $w "component" $component "platform" $platform
+      "persistent" false) | nindent 4 }}
 {{- end }}
+{{- end }}
+
+{{- /* A worker pool's pod template, given as (dict "root" $ "w" pool "component" c "platform" p "persistent" b). */}}
+{{- define "vamos.workerPod" -}}
+{{- $ := .root }}
+{{- $w := .w -}}
+metadata:
+  labels:
+    {{- /* The chart's common labels, then the pool's own, then the selector labels, which win. */}}
+    {{- $labels := include "vamos.labels" $ | fromYaml }}
+    {{- $labels = mergeOverwrite $labels (deepCopy ($w.podLabels | default dict))
+          (include "vamos.selectorLabels" (dict "root" $ "component" .component) | fromYaml) }}
+    {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- /* The pool's own annotations, and the registries' checksum, which a change of them restarts the pool by. */}}
+    {{- $annotations := deepCopy ($w.podAnnotations | default dict) }}
+    {{- $_ := set $annotations "checksum/registries"
+          (include (print $.Template.BasePath "/registries-configmap.yaml") $ | sha256sum) }}
+    {{- toYaml $annotations | nindent 4 }}
+spec:
+  automountServiceAccountToken: false
+  {{- with $.Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  terminationGracePeriodSeconds: {{ $w.terminationGracePeriodSeconds }}
+  containers:
+    - name: worker
+      image: {{ include "vamos.image" $ }}
+      imagePullPolicy: {{ $.Values.image.pullPolicy }}
+      # Kubernetes runs a privileged container in the node's cgroup namespace, where /sys/fs/cgroup is the node's
+      # whole hierarchy: workers on one node would share /sys/fs/cgroup/vamos, each taking the others' attempts
+      # for its own leftovers, and attempts would run outside the pod's cgroup and its limits. A cgroup namespace
+      # of the worker's own, rooted at its container's cgroup and mounted over /sys/fs/cgroup, gives it what Docker
+      # gives it: its own cgroup as the root.
+      command:
+        - unshare
+        - --cgroup
+        - --mount
+        - --
+        - sh
+        - -c
+        - mount -t cgroup2 cgroup2 /sys/fs/cgroup && exec vamos "$@"
+        - vamos
+      args:
+        - worker
+        - --capacity={{ $w.capacity }}
+        {{- if include "vamos.on" ($w.toolCaches | default dict).enabled }}
+        - --tool-caches
+        {{- end }}
+        {{- with $w.extraArgs }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      env:
+        - name: VAMOS_COORDINATOR
+          value: {{ include "vamos.coordinatorURL" $ }}
+        - name: CONTAINERS_REGISTRIES_CONF
+          value: /etc/vamos/registries.conf
+        {{- if $w.authSecret }}
+        {{- include "vamos.authEnv" (dict "secret" $w.authSecret) | nindent 8 }}
+        {{- end }}
+        {{- with include "vamos.telemetryEnv" (dict "root" $ "role" "worker" "extraEnv" $w.extraEnv) | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $w.extraEnv }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      securityContext:
+        privileged: true
+      {{- with $w.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumeMounts:
+        - name: containers
+          mountPath: /var/lib/containers
+        {{- include "vamos.registriesMount" $ | nindent 8 }}
+        {{- if $w.authSecret }}
+        {{- include "vamos.authMount" (dict "secret" $w.authSecret) | nindent 8 }}
+        {{- end }}
+  volumes:
+    {{- if not .persistent }}{{/* a persistent pool's store is its claim, named containers too */}}
+    - name: containers
+      emptyDir: {{- include "vamos.emptyDir" $w.containerStore | nindent 8 }}
+    {{- end }}
+    {{- include "vamos.registriesVolume" $ | nindent 4 }}
+    {{- if $w.authSecret }}
+    {{- include "vamos.authVolume" (dict "secret" $w.authSecret) | nindent 4 }}
+    {{- end }}
+  nodeSelector:
+    kubernetes.io/os: {{ index .platform 0 }}
+    kubernetes.io/arch: {{ index .platform 1 }}
+    {{- with $w.nodeSelector }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $w.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $w.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}

@@ -401,4 +401,159 @@ fi
 test -z "$P" || kill $P; test "$K5" = ok
 ```
 
+### Persistent workers and their tool caches
+
+These run on a release of its own, `vtc` in the namespace `vamos-tc`, beside the section's,
+since they switch its worker pool's controller back and forth,
+with one arm64 worker whose store is a volume claim and which keeps tool caches.
+`$PROBE` is a project in a named workspace whose task `probe` mounts a tool cache at `/cache`,
+prints `observed listing=$(ls -A /cache)` and touches `/cache/<file>`, its parameter;
+`probe <file>` builds it through `127.0.0.1:18081`, and prints the listing;
+`forward` forwards that port to the release's coordinator, stopping any earlier forward first, and waits until it
+answers, as P1 does once the release is installed.
+`ready <pod>` waits, for two minutes at most, until the pod exists, is ready and its worker has logged
+`registered as`, and fails otherwise;
+`gone <selector>` waits as long until no pod of the selector is left;
+`refused <message> <command>` fails unless the command fails saying the message;
+`uid` prints the arm64 worker's first claim's UID.
+Each upgrade below adds `--reset-then-reuse-values` to the install's values,
+and the steps run with `set -e`, so that a failed upgrade or wait stops them before a probe could reach the wrong
+worker.
+Expect what each comment says.
+
+```sh
+set -e
+ready() {
+  for i in $(seq 60); do
+    kubectl -n vamos-tc wait --for=condition=Ready "pod/$1" --timeout=2s >/dev/null 2>&1 \
+      && kubectl -n vamos-tc logs "$1" | grep -q "registered as" && return 0
+    sleep 2
+  done
+  echo "$1 never registered"; return 1
+}
+gone() {
+  for i in $(seq 60); do
+    pods=$(kubectl -n vamos-tc get pods -l "$1" -o name) && test -z "$pods" && return 0; sleep 2
+  done
+  echo "pods of $1 are still there, or can't be listed"; return 1
+}
+refused() {
+  want=$1; shift
+  if out=$("$@" 2>&1); then echo "expected to fail: $*"; return 1; fi
+  echo "$out" | grep -qF "$want" || { echo "failed otherwise than saying $want: $out"; return 1; }
+}
+uid() { kubectl -n vamos-tc get pvc containers-vtc-vamos-worker-arm64-0 -o jsonpath='{.metadata.uid}'; }
+forward() {
+  test -z "$F" || kill "$F" 2>/dev/null || true
+  kubectl -n vamos-tc port-forward svc/vtc-vamos-coordinator 18081:8080 >/dev/null 2>&1 & F=$!
+  for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:18081/v1/capabilities && return 0; sleep 1; done
+  echo "the coordinator isn't forwarded"; return 1
+}
+
+# P1. Install, and the second build sees the first's marker; the worker's pod deleted, its replacement, a new pod
+# UID on the same claim, sees both.
+helm install vtc remote/helm/vamos -n vamos-tc --create-namespace --wait --set image.repository=vamos \
+  --set workers.pools.amd64=null --set workers.pools.arm64.platform=linux/arm64 --set workers.replicas=1 \
+  --set workers.persistence.enabled=true --set workers.persistence.size=2Gi --set workers.toolCaches.enabled=true
+forward; ready vtc-vamos-worker-arm64-0; probe one; probe two   # observed listing=one
+U=$(uid); test -n "$U"
+kubectl -n vamos-tc delete pod vtc-vamos-worker-arm64-0; ready vtc-vamos-worker-arm64-0
+probe three                                             # observed listing=one two
+test "$(uid)" = "$U"
+
+# P2. Persistence off and on without scaling: for a while both controllers run, and neither's selector, by its
+# component label, worker-arm64 or worker-arm64-persistent, matches the other's pods; the claim keeps its UID, and
+# the markers survive, not what the emptyDir worker wrote between.
+helm upgrade ... --wait --set workers.persistence.enabled=false
+gone app.kubernetes.io/component=worker-arm64-persistent
+ready "$(kubectl -n vamos-tc get pods -l app.kubernetes.io/component=worker-arm64 -o name | cut -d/ -f2)"
+probe four                                              # observed listing=, on the emptyDir worker
+helm upgrade ... --wait --set workers.persistence.enabled=true
+gone app.kubernetes.io/component=worker-arm64; ready vtc-vamos-worker-arm64-0
+probe five                                              # observed listing=one three two
+test "$(uid)" = "$U"
+
+# P3. A Deployment pool arm64-persistent takes the label a persistent arm64 pool needs: one upgrade making arm64
+# persistent fails to render, naming both; one that removes the other pool, then, once its pods are gone, another
+# that makes arm64 persistent, succeed, the claim and markers surviving.
+helm upgrade ... --wait --set workers.persistence.enabled=false
+gone app.kubernetes.io/component=worker-arm64-persistent
+refused NotFound kubectl -n vamos-tc get service vtc-vamos-worker-arm64     # the headless Service is gone
+helm upgrade ... --wait --set workers.pools.arm64-persistent.platform=linux/arm64
+refused "its component label worker-arm64-persistent is also the worker pool arm64-persistent's" \
+  helm upgrade ... --set workers.pools.arm64.persistence.enabled=true
+helm upgrade ... --wait --set workers.pools.arm64-persistent=null
+gone app.kubernetes.io/component=worker-arm64-persistent
+helm upgrade ... --wait --set workers.pools.arm64.persistence.enabled=true
+gone app.kubernetes.io/component=worker-arm64; ready vtc-vamos-worker-arm64-0
+probe six; test "$(uid)" = "$U"
+
+# P4. Scaled to zero first, then switched off and on: the claim and markers survive.
+helm upgrade ... --set workers.replicas=0
+kubectl -n vamos-tc wait --for=delete pod/vtc-vamos-worker-arm64-0 --timeout=120s
+helm upgrade ... --set workers.pools.arm64.persistence.enabled=false
+helm upgrade ... --set workers.pools.arm64.persistence.enabled=true
+helm upgrade ... --wait --set workers.replicas=1; ready vtc-vamos-worker-arm64-0; probe seven
+test "$(uid)" = "$U"
+
+# P5. Disposable claims of a pool disp: retention.whenScaled=Delete removes its claim as it scales to zero, and
+# retention.whenDeleted=Delete as persistence is turned off, which deletes the StatefulSet; arm64's claim stays.
+claim() { kubectl -n vamos-tc wait --for=jsonpath='{.status.phase}'=Bound pvc/containers-vtc-vamos-worker-disp-0 \
+  --timeout=120s; }
+helm upgrade ... --wait --set workers.pools.disp.platform=linux/arm64 \
+  --set workers.pools.disp.persistence.enabled=true --set workers.pools.disp.persistence.retention.whenScaled=Delete
+claim
+helm upgrade ... --set workers.pools.disp.replicas=0
+kubectl -n vamos-tc wait --for=delete pvc/containers-vtc-vamos-worker-disp-0 --timeout=120s
+helm upgrade ... --wait --set workers.pools.disp.replicas=1 \
+  --set workers.pools.disp.persistence.retention.whenScaled=Retain \
+  --set workers.pools.disp.persistence.retention.whenDeleted=Delete
+claim
+helm upgrade ... --set workers.pools.disp.persistence.enabled=false
+kubectl -n vamos-tc wait --for=delete pvc/containers-vtc-vamos-worker-disp-0 --timeout=120s
+test "$(uid)" = "$U"
+
+# P6. Two replicas each have a claim of their own; a replaced pod has a new UID and its original claim.
+helm upgrade ... --wait --set workers.pools.disp=null --set workers.replicas=2; ready vtc-vamos-worker-arm64-1
+kubectl -n vamos-tc get pvc   # containers-vtc-vamos-worker-arm64-0 and -1, each Bound
+P=$(kubectl -n vamos-tc get pod vtc-vamos-worker-arm64-1 -o jsonpath='{.metadata.uid}'); test -n "$P"
+C=$(kubectl -n vamos-tc get pvc containers-vtc-vamos-worker-arm64-1 -o jsonpath='{.metadata.uid}'); test -n "$C"
+kubectl -n vamos-tc delete pod vtc-vamos-worker-arm64-1; ready vtc-vamos-worker-arm64-1
+Q=$(kubectl -n vamos-tc get pod vtc-vamos-worker-arm64-1 -o jsonpath='{.metadata.uid}'); test -n "$Q" -a "$Q" != "$P"
+test "$(kubectl -n vamos-tc get pvc containers-vtc-vamos-worker-arm64-1 -o jsonpath='{.metadata.uid}')" = "$C"
+
+# P7. A new size, as the values file says: the existing claims keep 2Gi and a third replica's is 3Gi; a claim
+# replaced, deleted without waiting and then its pod, comes back at 3Gi.
+kubectl -n vamos-tc delete statefulset vtc-vamos-worker-arm64 --cascade=orphan
+helm upgrade ... --wait --set workers.persistence.size=3Gi --set workers.replicas=3
+ready vtc-vamos-worker-arm64-2
+kubectl -n vamos-tc get pvc -o custom-columns=NAME:.metadata.name,SIZE:.spec.resources.requests.storage
+kubectl -n vamos-tc delete pvc containers-vtc-vamos-worker-arm64-1 --wait=false
+kubectl -n vamos-tc delete pod vtc-vamos-worker-arm64-1; ready vtc-vamos-worker-arm64-1
+kubectl -n vamos-tc get pvc -o custom-columns=NAME:.metadata.name,SIZE:.spec.resources.requests.storage
+
+# P8. Names: a release of the previous chart with a dotted pool arm64.big, upgraded to this one with --reuse-values,
+# keeps the Deployment and its selector; made persistent, beside a pool with a long name and one named Big, each
+# runs, as a StatefulSet and Service of at most 52 characters, lowercased, with a hash where the name changed.
+helm install vamos-long-release-name-checks <previous chart> -n vamos-tc2 --create-namespace --wait ... \
+  --set 'workers.pools.arm64\.big.platform=linux/arm64'
+helm upgrade vamos-long-release-name-checks remote/helm/vamos -n vamos-tc2 --reuse-values --wait
+helm upgrade ... --set 'workers.pools.arm64\.big.persistence.enabled=true' \
+  --set workers.pools.an-even-longer-pool-name-than-anyone-picks.platform=linux/arm64 \
+  --set workers.pools.an-even-longer-pool-name-than-anyone-picks.persistence.enabled=true \
+  --set workers.pools.Big.platform=linux/arm64 --set workers.pools.Big.persistence.enabled=true
+kubectl -n vamos-tc2 wait --for=condition=Ready pod -l app.kubernetes.io/instance=vamos-long-release-name-checks \
+  --timeout=180s
+kubectl -n vamos-tc2 get statefulset,service
+# vamos-long-r-<hash>-worker-an-even-longer-<hash> and vamos-long-releas-<hash>-worker-arm64-big-<hash>,
+# the release's part cut and hashed as the whole passes 52, and vamos-long-release-name-checks-worker-big-<hash>
+
+kill "$F"; helm uninstall vtc -n vamos-tc
+kubectl delete namespace vamos-tc vamos-tc2   # the namespaces take the claims
+```
+
+Persistence is checked on one node; whether a claim reattaches on another depends on its storage class's topology.
+A release name whose coordinator StatefulSet name passes 52 characters, as `<release>-coordinator`, can't start the
+coordinator, as before persistent pools; choose a shorter release name.
+
 Remove the temporary artifacts after the checks: `rm -rf -- "$TMP"`.

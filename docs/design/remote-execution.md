@@ -384,7 +384,7 @@ The following diagram shows the Kubernetes deployment topology defined in the Va
 flowchart TB
     subgraph ns["Namespace"]
         coord["StatefulSet: coordinator × 1<br/>volume claim for cache and jobs"]
-        subgraph pools["Deployment per worker pool"]
+        subgraph pools["Deployment per worker pool,<br/>or StatefulSet with persistence"]
             wa["workers, linux/amd64<br/>on amd64 nodes"]
             wb["workers, linux/arm64<br/>on arm64 nodes"]
         end
@@ -403,8 +403,10 @@ The Kubernetes resources are designed for specific operational requirements:
 | Resource | Implementation rationale |
 | --- | --- |
 | Coordinator StatefulSet (replicas: 1) | Ensures at most one coordinator process accesses the journal and cache volume claim. Replacements mount the persistent volume after the prior pod terminates. |
-| Worker Deployments (one per platform) | Deploys distinct worker pools to architecture-matched nodes, enabling native execution across `linux/amd64` and `linux/arm64`. |
-| Worker `emptyDir` storage | Places buildah container storage on node-local ephemeral disks; storage survives worker container restarts to clean up residual attempts, but is discarded with the pod. |
+| Worker Deployments (one per pool without persistence) | Deploys distinct worker pools to architecture-matched nodes, enabling native execution across `linux/amd64` and `linux/arm64`. |
+| Worker `emptyDir` storage, without persistence | Places buildah container storage on node-local ephemeral disks; storage survives worker container restarts to clean up residual attempts, but is discarded with the pod. |
+| Worker StatefulSets, with `workers.persistence.enabled` | Gives each worker a volume claim of its own for its container store and tool caches, which survives the pod moving, behind a headless Service; its component label made apart from the Deployment's, so that switching a pool's kind never lets one controller select the other's pods. Pools without persistence stay Deployments, which replace a dead node's pods once they are evicted from it. |
+| `workers.toolCaches.enabled` | Passes `--tool-caches`, a switch of its own, since a persistent store is safe for any deployment while persistent tool caches trust every client. |
 | Dedicated worker cgroup namespaces | Isolates attempt cgroups from node-level Kubernetes cgroup hierarchies (see below). |
 
 In standard Kubernetes environments, privileged containers share the host node's cgroup namespace.

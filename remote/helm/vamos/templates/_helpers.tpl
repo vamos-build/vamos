@@ -151,7 +151,7 @@ Registry credentials, given as (dict "secret" $name): a volume and a mount, and 
 accessModes:
   {{- toYaml .accessModes | nindent 2 }}
 {{- with .storageClass }}
-storageClassName: {{ if eq . "-" }}""{{ else }}{{ . }}{{ end }}
+storageClassName: {{ if eq (toString .) "-" }}""{{ else }}{{ toString . | quote }}{{ end }}
 {{- end }}
 resources:
   requests:
@@ -272,4 +272,23 @@ alone, so they get no sampler, and serve no Prometheus.
 {{- with .medium }}{{ $_ := set $d "medium" . }}{{ end }}
 {{- with .sizeLimit }}{{ $_ := set $d "sizeLimit" . }}{{ end }}
 {{- toYaml $d }}
+{{- end }}
+
+{{/*
+s as a DNS label of at most max characters, given as (dict "s" s "max" max): lowercased, every character other than a
+letter, digit or hyphen made a hyphen, and cut to max; when either step changes it, its end is replaced by a short hash
+of the original, as it is when a hyphen it began or ended with is dropped, so that two names that would otherwise end
+alike, such as foo and foo-, stay apart.
+*/}}
+{{- define "vamos.dnsLabel" -}}
+{{- $made := regexReplaceAll "[^a-z0-9-]" (lower .s) "-" | trimPrefix "-" | trimSuffix "-" }}
+{{- if or (ne $made .s) (gt (len $made) (int .max)) }}
+{{- $made = printf "%s-%s" ($made | trunc (sub (int .max) 9 | int) | trimAll "-") (sha256sum .s | trunc 8) }}
+{{- end }}
+{{- $made | trimPrefix "-" }}
+{{- end }}
+
+{{/* Whether a switch, as true or "true", is on: a string "false" given with --set-string is off, as false is. */}}
+{{- define "vamos.on" -}}
+{{- if eq (toString .) "true" }}true{{ end }}
 {{- end }}

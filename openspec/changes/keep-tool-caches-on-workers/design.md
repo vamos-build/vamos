@@ -417,14 +417,17 @@ both are by default, and `Delete` on either loses the warm volumes the next swit
 Turning persistence on scales down a Deployment, which has no claims, so it needs neither.
 
 The StatefulSet and its headless Service take a name made from the Deployment's, `<fullname>-<component>`,
-as a DNS label: lowercased, with every character other than a letter, digit or hyphen, such as a dot in a pool's name,
-made a hyphen, and cut to 52 characters,
+of at most 52 characters,
 since a StatefulSet's revision labels add eleven characters to its name and a label value is at most 63.
-When either step changes the name, the end is replaced by a short hash of the original,
-and the StatefulSet's pod template labels and selector that carry the pool's name are made the same way,
-as a label value is at most 63 characters, and give the persistent pool a component label value of its own,
-`<component>-persistent` before it is made a label, so that while both controllers run during a switch,
-neither selector matches the other's pods.
+The component's part, `worker-<pool>`, is made a DNS label of at most 30 characters: lowercased,
+with every character other than a letter, digit or hyphen, such as a dot in a pool's name, made a hyphen,
+leading and trailing hyphens dropped, and cut to 30; when any of that changes it, its end is replaced by a short hash
+of the original.
+Where the whole is still longer than 52, the release's part is cut short and a hash of the whole put before the
+component's, so that the pool can still be told apart.
+The StatefulSet's pod template labels and selector give the persistent pool a component label value of its own,
+`<component>-persistent`, made a DNS label likewise but of at most 63 characters, as a label value is,
+so that while both controllers run during a switch, neither selector matches the other's pods.
 Since a pool or a pull-through cache could be named to produce that value too,
 the chart fails to render if a persistent pool's component label equals any other component label it makes,
 across Deployments, StatefulSets and registries.

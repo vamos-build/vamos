@@ -180,7 +180,7 @@
 
 ## 4. The chart and the development environment
 
-- [ ] 4.1 In `remote/helm/vamos/templates/workers.yaml`,
+- [x] 4.1 In `remote/helm/vamos/templates/workers.yaml`,
       keep each pool's Deployment while `workers.persistence.enabled` is false,
       and otherwise render a StatefulSet with a headless Service per pool,
       `podManagementPolicy: Parallel` and a `containers` volume claim template;
@@ -205,7 +205,7 @@
       These must fail to render: two pools whose made names collide in one kind;
       a persistent pool `foo` beside a Deployment pool `foo-persistent`;
       and a persistent pool `foo` beside a pull-through cache named `worker-foo-persistent`.
-- [ ] 4.2 Update `NOTES.txt` and the chart's test if they name the Deployment,
+- [x] 4.2 Update `NOTES.txt` and the chart's test if they name the Deployment,
       and run the chart's checks in `.agents/kb/smoke-checks.md#kubernetes` on kind, then,
       as a section of its own after K5, which expects two workers,
       scale the pool to one worker with persistence
@@ -225,7 +225,7 @@
       and, separately, change the claim's size as the values file says,
       checking which claims were retained and what spec each has afterwards.
       Record the steps in `.agents/kb/smoke-checks.md`.
-- [ ] 4.3 Start the compose workers with `--tool-caches` in `remote/compose.yaml`,
+- [x] 4.3 Start the compose workers with `--tool-caches` in `remote/compose.yaml`,
       and say so in `.agents/kb/remote-environment.md`.
       Verify with the probe of 4.2 through the compose coordinator, with one worker.
 

@@ -258,7 +258,11 @@ The chart deploys:
 
 - A coordinator StatefulSet and Service with persistent volume storage for `--cache-dir`.
 - Worker Deployments across node pools of differing CPU architectures,
-  configuring a private cgroup namespace for each worker container.
+  configuring a private cgroup namespace for each worker container;
+  a pool with `workers.persistence.enabled` is a StatefulSet instead, giving each worker a volume claim of its own
+  for its container store and tool caches;
+  `workers.toolCaches.enabled` starts a pool's workers with `--tool-caches`, whether its store is a claim or an
+  `emptyDir`.
 - Optional StatefulSets and Services for the cache registry and Docker Hub pull-through cache
   (which can be disabled when using existing registries).
 - A shared ConfigMap for registry settings.
