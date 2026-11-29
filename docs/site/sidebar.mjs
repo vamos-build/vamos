@@ -1,4 +1,4 @@
-import { sections } from "./links.mjs";
+import { htmlPath, sections } from "./links.mjs";
 
 /**
  * A page by its slug, a link, or a group of items, as Starlight's sidebar configuration takes them.
@@ -7,7 +7,6 @@ import { sections } from "./links.mjs";
 
 /**
  * Each guide's sidebar, by its section's directory.
- * A page shows only its own guide's; src/routeData.ts picks it, and src/components/Sidebar.astro switches guides.
  * @type {Record<string, SidebarItem[]>}
  */
 const guides = {
@@ -83,21 +82,32 @@ const guides = {
   ],
 };
 
+/** Starlight icons for the guides, by their section's directory. */
+const icons = { user: "open-book", design: "code-branch" };
+
 /**
- * The sidebar: a group for each guide, labeled with its section's title, which also orders the pages in llms.txt.
- * @type {SidebarItem[]}
+ * A starlight-sidebar-topics topic for each guide, named by its section's title and linking to its index.
+ * Each page's sidebar shows only its own guide's items, under links to every guide.
+ * The topics' items, in order, also order the pages in llms.txt.
  */
-export const sidebar = sections.map(({ dir, title }) => ({ label: title, items: guides[dir] }));
+export const topics = sections.map(({ dir, title, prefix }) => ({
+  label: title,
+  link: htmlPath(prefix.replace(/\/$/, "")),
+  icon: icons[/** @type {keyof typeof icons} */ (dir)],
+  items: guides[dir],
+}));
 
 /** The slugs of the sidebar's pages, in order, with "" for the index. */
-export const pageOrder = sidebar.flatMap(
-  /**
-   * @param {SidebarItem} item
-   * @returns {string[]}
-   */
-  function slugs(item) {
-    if (typeof item === "string") return [item];
-    if ("items" in item) return item.items.flatMap(slugs);
-    return [item.link.replace(/^\/|\/$/g, "")];
-  },
-);
+export const pageOrder = topics
+  .flatMap(({ items }) => items)
+  .flatMap(
+    /**
+     * @param {SidebarItem} item
+     * @returns {string[]}
+     */
+    function slugs(item) {
+      if (typeof item === "string") return [item];
+      if ("items" in item) return item.items.flatMap(slugs);
+      return [item.link.replace(/^\/|\/$/g, "")];
+    },
+  );

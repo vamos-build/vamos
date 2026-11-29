@@ -69,21 +69,23 @@ export function markdownPath(slug) {
 
 /**
  * Returns the collection id of a page from its path relative to docs/, or undefined for a file in no section:
- * "index" for user/README.md, "reference/cli" for user/reference/cli.md and "design/storage" for design/storage.md.
+ * "reference/cli" for user/reference/cli.md and "design/storage" for design/storage.md.
+ * A README is its directory's index page, and takes the id Starlight's own loader would give an index.md:
+ * the directory's, as "install" for user/install/README.md and "design" for design/README.md,
+ * but "index" for the site's root, user/README.md.
+ * starlight-sidebar-topics finds a guide's first page by that id.
  * @param {string} file
  * @returns {string | undefined}
  */
 export function idOf(file) {
   const section = sectionOfFile(file);
   if (!section) return undefined;
-  const page = file.slice(section.dir.length + 1);
-  return (
-    section.prefix +
-    page
-      .replace(/\.md$/, "")
-      .replace(/(^|\/)README$/, "$1index")
-      .toLowerCase()
-  );
+  const page = file
+    .slice(section.dir.length + 1)
+    .replace(/\.md$/, "")
+    .replace(/(^|\/)README$/, "$1index")
+    .toLowerCase();
+  return (section.prefix + page).replace(/\/index$/, "");
 }
 
 /**

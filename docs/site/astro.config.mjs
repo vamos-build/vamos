@@ -3,7 +3,8 @@ import { defineConfig } from "astro/config";
 import mermaid from "astro-mermaid";
 import starlight from "@astrojs/starlight";
 import { github, layout, remarkRepoLinks } from "./links.mjs";
-import { sidebar } from "./sidebar.mjs";
+import starlightSidebarTopics from "starlight-sidebar-topics";
+import { topics } from "./sidebar.mjs";
 import { vamosDark, vamosLight } from "./src/code-themes.mjs";
 
 export default defineConfig({
@@ -40,8 +41,8 @@ export default defineConfig({
       // Page paths are relative to this directory, as ../user/fundamentals.md.
       editLink: { baseUrl: `${github}/edit/main/docs/site/` },
       routeMiddleware: "./src/routeData.ts",
-      components: { Sidebar: "./src/components/Sidebar.astro" },
-      sidebar,
+      // The 404 page belongs to neither guide.
+      plugins: [starlightSidebarTopics(topics, { exclude: ["/404"] })],
     }),
     {
       name: "vamos-diagram-zoom",

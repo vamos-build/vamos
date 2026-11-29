@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { resolveMarkdownLinks } from "../links.mjs";
+import { idOf, resolveMarkdownLinks } from "../links.mjs";
 
 const repo = mkdtempSync(path.join(tmpdir(), "links-"));
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -109,4 +109,12 @@ test("a design document's link to another file of the repository goes to its Git
       `[agents](${github}/blob/main/AGENTS.md)`,
   );
   assert.throws(() => resolve("[gone](../../gone.go)", file), /link to missing file \.\.\/\.\.\/gone\.go/);
+});
+
+test("a README takes its directory's id, as Starlight gives an index page, but the root's is index", () => {
+  assert.equal(idOf("user/README.md"), "index");
+  assert.equal(idOf("user/install/README.md"), "install");
+  assert.equal(idOf("design/README.md"), "design");
+  assert.equal(idOf("design/storage.md"), "design/storage");
+  assert.equal(idOf("other/page.md"), undefined);
 });
