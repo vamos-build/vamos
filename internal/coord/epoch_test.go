@@ -249,6 +249,54 @@ func TestAssignmentWithoutCacheEpoch(t *testing.T) {
 	}
 }
 
+// TestStaleAttemptSentWithoutCacheEpoch checks that an attempt queued before a prune, and sent after the pool has read
+// the generation the prune made, goes without its epoch, so that a worker that registered with the newer epoch never
+// takes the older one back as current, while an attempt of the newer generation keeps its own, and that the stale
+// attempt's report is still refused.
+func TestStaleAttemptSentWithoutCacheEpoch(t *testing.T) {
+	f, records := newEpochFixtureWithLease(t, nil, 5*time.Second)
+	p := f.c.pool
+	queue := func(id string) {
+		t.Helper()
+		_, epoch, err := p.readCacheEpoch(t.Context())
+		if err != nil || epoch == "" {
+			t.Fatalf("readCacheEpoch = %q, %v", epoch, err)
+		}
+		at := injectAttempt(t, f, id, &sched.Request{Action: &sched.Action{Kind: sched.KindTask}})
+		p.mu.Lock()
+		at.cacheEpoch = epoch
+		p.mu.Unlock()
+	}
+	queue("stale")
+	if _, err := records.ClearResults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The worker registers after the prune, so that it holds the newer epoch before it is sent the stale attempt.
+	client, reg := registerClient(t, f)
+	queue("current")
+	_, current, err := p.readCacheEpoch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.CacheEpoch != current {
+		t.Fatalf("the registration carries the epoch %q; want the newer %q", reg.CacheEpoch, current)
+	}
+	for _, want := range []struct{ id, epoch string }{{"stale", ""}, {"current", current}} {
+		a, err := client.NextAssignment(t.Context(), reg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Attempt != want.id || a.CacheEpoch != want.epoch {
+			t.Errorf("assigned %s with the epoch %q; want %s with %q", a.Attempt, a.CacheEpoch, want.id, want.epoch)
+		}
+		// Frees the worker's one slot for the next.
+		err = client.Report(t.Context(), a.Attempt, remote.AttemptReport{})
+		if a.Attempt == "stale" && !errors.Is(err, remote.ErrStaleAttempt) {
+			t.Errorf("the stale attempt's report gave %v; want it refused as stale", err)
+		}
+	}
+}
+
 // wrappedNoEpoch is an error that wraps cache.ErrNoCacheEpoch, as a damaged epoch directory gives.
 type wrappedNoEpoch struct{}
 
@@ -418,13 +466,15 @@ func TestEncodeAssignmentFallbacks(t *testing.T) {
 	}
 }
 
-// injectAttempt queues an attempt of req, outside any build, on f's pool, as a build's would be, and returns it.
+// injectAttempt queues an attempt of req, outside any build, on f's pool, as a build's would be, in the newest
+// generation the pool has read, and returns it.
 func injectAttempt(t *testing.T, f *fixture, id string, req *sched.Request) *attempt {
 	t.Helper()
 	req.RunPlatform = "linux/amd64"
 	at := &attempt{id: id, req: req, trace: t.Context(), done: make(chan struct{})}
 	p := f.c.pool
 	p.mu.Lock()
+	at.generation = p.newestGeneration
 	p.attempts[at.id] = at
 	p.pending = append(p.pending, at)
 	p.wake()

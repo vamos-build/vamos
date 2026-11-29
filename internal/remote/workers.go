@@ -64,7 +64,8 @@ type Assignment struct {
 	Trace *tracing.CallContext `json:"trace,omitempty"`
 	// CacheEpoch is the coordinator's cache epoch as the attempt was made: a random ID, 32 lowercase hex digits, new
 	// with each prune, under which a worker that keeps tool caches keeps them, so that a prune gives them empty;
-	// "" if the coordinator couldn't read it, or is from before cache epochs, when the attempt's caches are empty.
+	// "" if the coordinator couldn't read it, is from before cache epochs, or has read a later generation's since
+	// the attempt was made, as after a prune while it waited, when the attempt's caches are empty.
 	CacheEpoch string `json:"cache_epoch,omitempty"`
 }
 

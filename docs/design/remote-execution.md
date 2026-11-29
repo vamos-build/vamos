@@ -219,7 +219,10 @@ Execution timing enforces strict ordering:
 
 The coordinator passes on the client's `--no-tool-caches`, as `sched.Request.NoToolCaches`, with the workspace's name
 and each cache's environment, and each assignment carries the coordinator's cache epoch,
-unless the coordinator can't read it or the assignment would not fit without leaving it out.
+unless the coordinator can't read it, the pool has read a newer generation since the attempt was queued,
+as a registration or another attempt does after a prune, or the assignment would not fit without leaving it out.
+Since a worker polls for one assignment at a time, and takes each one's epoch before it polls again,
+no worker is sent an epoch older than one it holds.
 A worker started with `--tool-caches` keeps each workspace's [tool caches](storage.md#workers-caches-and-cache-epochs)
 under the epoch: its assignment loop chooses each attempt's cache root in memory, which it passes to the subprocess as
 `run.AttemptInput.ToolCacheRoot`, and a cleanup loop of its own sets aside every other epoch,
@@ -229,8 +232,8 @@ A worker without the flag gives its runner no cache root, so every attempt mount
 made in a `tool-caches/` directory of its buildah container's directory, on the store's volume,
 and records each cache as given empty in its result's provenance;
 a BUILD file that mounts caches builds the same on a coordinator, only slower.
-A worker and a coordinator of different releases give every cache empty, as the older one always did,
-so they can be upgraded in either order.
+When either the worker or the coordinator is from a release before cache epochs, every cache is given empty,
+as that release always gave it, so they can be upgraded in either order.
 The runner deletes an attempt's caches itself before it removes the container, while the lease is still renewed,
 since `DeleteContainer` holds the store's locks throughout and would stall the worker's other attempts.
 What a killed or crashed attempt leaves goes with its container: `run.RemoveAttempt`, which the worker calls after

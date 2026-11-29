@@ -57,6 +57,10 @@ type pool struct {
 	// noEpochWarned is one more than the last generation whose missing cache epoch was reported, so that each is
 	// reported once.
 	noEpochWarned uint64
+	// newestGeneration is the latest cache generation any read of it found, so that an attempt made in an earlier
+	// one, which a prune has left behind, is sent without its epoch: a worker takes every epoch it is given as its
+	// current one, and an old one, sent after a newer one, would have it set the newer one's caches aside.
+	newestGeneration uint64
 }
 
 // worker is a registered worker.
@@ -292,6 +296,7 @@ func (p *pool) readCacheEpoch(ctx context.Context) (uint64, string, error) {
 	generation, epoch, err := p.cacheEpoch(ctx)
 	if errors.Is(err, cache.ErrNoCacheEpoch) {
 		p.mu.Lock()
+		p.newestGeneration = max(p.newestGeneration, generation)
 		// A registration that read an earlier generation, and reports after a later one, warns of nothing again.
 		warn := generation+1 > p.noEpochWarned
 		if warn {
@@ -307,6 +312,9 @@ func (p *pool) readCacheEpoch(ctx context.Context) (uint64, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
+	p.mu.Lock()
+	p.newestGeneration = max(p.newestGeneration, generation)
+	p.mu.Unlock()
 	return generation, epoch, nil
 }
 
@@ -622,8 +630,14 @@ func (p *pool) NextAssignment(ctx context.Context, id string) ([]byte, error) {
 				if trace == nil {
 					trace = &tracing.CallContext{}
 				}
+				// An attempt queued before a prune, sent after one made since, goes without its epoch, which is
+				// no longer the worker's to keep, and whose report the pool refuses anyway.
+				epoch := at.cacheEpoch
+				if at.generation < p.newestGeneration {
+					epoch = ""
+				}
 				a := remote.Assignment{Attempt: at.id, Request: at.req, Push: at.push, Lease: p.cfg.Lease,
-					Trace: trace, CacheEpoch: at.cacheEpoch}
+					Trace: trace, CacheEpoch: epoch}
 				p.mu.Unlock()
 				body, err := encodeAssignment(a)
 				if p.encoded != nil {
