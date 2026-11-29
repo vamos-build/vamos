@@ -1,5 +1,5 @@
 ---
-title: "Vamos design"
+title: "Vamos developer guide"
 description: "How Vamos is structured, the boundaries between its components and the decisions behind them, in reading order."
 ---
 

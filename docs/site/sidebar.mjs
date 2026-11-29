@@ -1,7 +1,13 @@
-/** The sidebar, which also orders the pages in llms.txt. */
-export const sidebar = [
-  { label: "User guide", link: "/" },
-  "fundamentals",
+import { sections } from "./links.mjs";
+
+/**
+ * Each guide's sidebar, by its section's directory.
+ * A page shows only its own guide's; src/routeData.ts picks it, and src/components/Sidebar.astro switches guides.
+ */
+const guides = {
+  user: [
+    { label: "Overview", link: "/" },
+    "fundamentals",
   {
     label: "Install",
     items: [
@@ -56,23 +62,23 @@ export const sidebar = [
       "reference/remote",
     ],
   },
-  {
-    label: "Design",
-    collapsed: true,
-    items: [
-      { label: "Overview", link: "/design/" },
-      "design/architecture",
-      "design/storage",
-      "design/container-builds",
-      "design/execution-protocol",
-      "design/scheduling",
-      "design/remote-execution",
-      "design/observability",
-      "design/package-layering",
-      "design/releases",
-    ],
-  },
-];
+  ],
+  design: [
+    { label: "Overview", link: "/design/" },
+    "design/architecture",
+    "design/storage",
+    "design/container-builds",
+    "design/execution-protocol",
+    "design/scheduling",
+    "design/remote-execution",
+    "design/observability",
+    "design/package-layering",
+    "design/releases",
+  ],
+};
+
+/** The sidebar: a group for each guide, labeled with its section's title, which also orders the pages in llms.txt. */
+export const sidebar = sections.map(({ dir, title }) => ({ label: title, items: guides[dir] }));
 
 /** The slugs of the sidebar's pages, in order, with "" for the index. */
 export const pageOrder = sidebar.flatMap(function slugs(item) {

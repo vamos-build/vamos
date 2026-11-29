@@ -1,0 +1,22 @@
+---
+// Starlight's sidebar, after links to each guide, the current one marked; src/routeData.ts keeps only its pages.
+import Default from "@astrojs/starlight/components/Sidebar.astro";
+import { htmlPath, sectionOf, sections } from "../../links.mjs";
+
+const current = sectionOf(Astro.locals.starlightRoute.entry.id);
+---
+
+<nav class="vamos-guides" aria-label="Guides">
+  <ul>
+    {
+      sections.map((section) => (
+        <li>
+          <a href={htmlPath(section.prefix.replace(/\/$/, ""))} aria-current={section === current ? "true" : undefined}>
+            {section.title}
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>
+<Default />

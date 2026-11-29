@@ -9,13 +9,13 @@ export const github = "https://github.com/vamos-build/vamos";
 
 /**
  * The site's sections: the directory of docs/ holding a section's pages, and the path the site serves them under.
- * The user guide is served at the root.
+ * The user guide is served at the root, and the developer guide, the design documents, under /design.
  * The design documents, written for contributors reading the repository, may link relatively to any file in it,
  * which the site turns into the file's GitHub URL.
  */
 export const sections = [
   { dir: "user", title: "User guide", prefix: "", linksToRepo: false },
-  { dir: "design", title: "Design", prefix: "design/", linksToRepo: true },
+  { dir: "design", title: "Developer guide", prefix: "design/", linksToRepo: true },
 ];
 
 /** Returns the section of a file, given its path relative to docs/, or undefined if it is in none. */

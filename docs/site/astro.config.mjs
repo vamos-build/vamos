@@ -40,6 +40,7 @@ export default defineConfig({
       // Page paths are relative to this directory, as ../user/fundamentals.md.
       editLink: { baseUrl: `${github}/edit/main/docs/site/` },
       routeMiddleware: "./src/routeData.ts",
+      components: { Sidebar: "./src/components/Sidebar.astro" },
       sidebar,
     }),
     {

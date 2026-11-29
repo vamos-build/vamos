@@ -30,7 +30,9 @@ and `docs/design/` under `/design` as a Starlight site on Cloudflare Workers;
 Each Markdown file there is a page, and a README is its directory's index.
 Start each page with `title` and `description` frontmatter instead of a `#` heading,
 which Starlight renders from the title.
-Add a new page to the sidebar in `sidebar.mjs`, which also orders `llms.txt`.
+Add a new page to its guide's sidebar in `sidebar.mjs`, which also orders `llms.txt`.
+Each page's sidebar shows only its own guide, the user guide or the developer guide,
+under a switcher between them that `src/components/Sidebar.astro` adds.
 Link to another page with a relative link, which works on GitHub and which the site turns into the page's URL.
 In the user guide, link to any other repository file by its GitHub URL,
 `https://github.com/vamos-build/vamos/blob/main/<path>`; the build rejects a relative link to one.
