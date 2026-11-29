@@ -3,10 +3,60 @@ title: "Vamos design"
 description: "How Vamos is structured, the boundaries between its components and the decisions behind them, in reading order."
 ---
 
-This directory contains the design documentation for Vamos, written for contributors and maintainers.
-It explains how the system is structured, the boundaries between its components,
-and the engineering decisions behind its implementation, including rejected alternatives.
-Users looking for command-line usage and BUILD language syntax should read the [user guide](../user/README.md) instead.
+Vamos evaluates Starlark `BUILD` files on the client to produce a dependency graph,
+executes that graph using the buildah library on an executor,
+and delivers the results to the destinations the command names.
+The executor runs either locally within the client process or remotely as a coordinator distributing actions to workers.
+
+This diagram follows a build through its three phases: load, build and finish.
+It shows two of the ways a build can finish: push to a registry, or save files locally.
+Vamos can also save an image archive and load into Docker.
+
+```mermaid
+---
+config:
+  themeVariables:
+    dropShadow: none
+  sequence:
+    mirrorActors: false
+---
+sequenceDiagram
+   actor client as Client
+   participant disk@{ "type" : "database" } as Local disk
+   participant storage@{ "type" : "database" } as Vamos storage<br/>(local or remote)
+   participant exec@{ "type" : "control" } as Executor<br/>(local or remote)
+   participant registry@{ "type" : "database" } as Remote registry
+
+   rect rgba(127, 127, 127, 0.1)
+      Note over client, registry: Load
+      client->>disk: Read BUILD and sources
+      activate client
+      client->>storage: Store graph and sources
+      deactivate client
+   end
+   rect rgba(127, 127, 127, 0.1)
+      Note over client, registry: Build
+      client->>+exec: Submit job
+      exec->>storage: Read graph and sources
+      exec->>registry: Read source images
+      exec->>storage: Store built images
+      exec->>storage: Store generated files
+      exec-->>-client: Outcome
+   end
+   rect rgba(127, 127, 127, 0.1)
+      Note over client, registry: Finish: Push to registry
+      client->>+exec: Submit push job
+      exec->>registry: Push images and tags
+      exec-->>-client: Outcome
+   end
+   rect rgba(127, 127, 127, 0.1)
+      Note over client, registry: Finish: Write generated files locally
+      client->>storage: Read files
+      activate client
+      client->>disk: Write files
+      deactivate client
+   end
+```
 
 ## Reading order
 
@@ -39,41 +89,6 @@ The design documents build progressively on one another:
 9. [Releases](releases.md):
    Documents the multi-platform build pipeline, packaging invariants, glibc portability requirements,
    and the installer script.
-
-## At a glance
-
-Vamos evaluates Starlark `BUILD` files on the client to produce a dependency graph,
-executes that graph using the buildah library on an executor,
-and delivers final outputs to requested destinations.
-The executor runs either locally within the client process or remotely as a coordinator distributing actions to workers.
-
-The following diagram shows the high-level flow of data between client phases, the executor, cache storage,
-and delivery destinations.
-
-```mermaid
-flowchart LR
-    project[/"BUILD files and sources"/]
-    subgraph client["Client: vamos build, load, push, ..."]
-        load["Load<br/>Starlark → graph"]
-        finish["Finish<br/>deliver results"]
-    end
-    subgraph executor["Executor"]
-        run["Run<br/>graph → images and files"]
-    end
-    stores[("Content and<br/>record stores")]
-    images[("Container store<br/>or cache registry")]
-    destinations[/"Docker, archives,<br/>registries, directories"/]
-
-    project --> load
-    load -- "graph and sources" --> stores
-    load -- "job" --> run
-    stores --> run
-    run --> images
-    run -- "results" --> stores
-    run -- "outcome" --> finish
-    images --> finish
-    finish --> destinations
-```
 
 ## Documentation ownership
 

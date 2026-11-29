@@ -208,6 +208,16 @@ h6,
   font-weight: 600;
 }
 
+/* A sequence diagram's notes, which the stock dark theme draws with too little contrast for their text. */
+.mermaid svg .note {
+  fill: var(--sl-color-gray-6) !important;
+  stroke: var(--sl-color-gray-5) !important;
+}
+
+.mermaid svg :is(.noteText, .noteText > tspan) {
+  fill: var(--sl-color-white) !important;
+}
+
 /* The italic line names a target's kind; keep it quieter than what the target holds. */
 .mermaid svg .nodeLabel i {
   color: var(--sl-color-gray-3);
