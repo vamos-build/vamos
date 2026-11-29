@@ -26,9 +26,9 @@ The following diagram shows how a build progresses through the three phases and 
 flowchart LR
     subgraph load["Load (client)"]
         direction TB
-        declare["Declare<br/>evaluate BUILD files"] --> configure["Configure<br/>targets × configurations"]
-        configure --> lower["Lower<br/>graph nodes"]
-        lower --> capture["Capture<br/>glob sources"]
+        declare["<i>Declare</i><hr/>BUILD files"] --> configure["<i>Configure</i><hr/>targets × configurations"]
+        configure --> lower["<i>Lower</i><hr/>graph nodes"]
+        lower --> capture["<i>Capture</i><hr/>glob sources"]
     end
     subgraph run["Run (executor)"]
         direction TB
@@ -42,45 +42,60 @@ flowchart LR
     run -- "results" --> finish
 ```
 
+Load produces the build plan in four stages before handing off to the executor:
+
+1. **Declare**: evaluates each needed `BUILD` file to record its target declarations without resolving dependencies yet.
+2. **Configure**: evaluates each reachable target under each [configuration](../user/reference/configuration.md)—its
+   target platform and parameter values (for example, `linux/amd64` vs `linux/arm64`, or different `params` passed
+   through `dep()`).
+   Evaluating a target's attributes under a configuration reveals its dependencies, loading referenced `BUILD` files on
+   demand.
+3. **Lower**: turns each configured target into a plain-data node in the serialized execution graph, attaching any
+   pinned base image digests from `vamos.lock`.
+4. **Capture**: reads every `glob()`'s matched files from disk, stores them as immutable file trees in the content
+   store, and records only each tree's content digest in the graph.
+
 The serialized graph and the content store form the boundary between load and run.
-No Starlark values, open file descriptors, or in-memory loader structures cross this boundary.
-Because the executor operates solely on self-contained graphs and content-addressed blobs,
-it never needs access to the project workspace.
+No Starlark values, open file descriptors, or in-memory loader structures cross to the executor,
+so the executor never needs access to the project workspace.
 
 ## Target kinds and outputs
 
-A build graph consists of four target kinds, each producing a distinct artifact with its own lifetime:
+The [fundamentals](../user/fundamentals.md) introduce four core rules: `glob`, `pull`, `layer`, and `task`.
+Together with [`image_index`](../user/reference/build/image-index.md) for multi-platform images,
+each maps to a node kind in the graph, split between load and run according to where its artifact is produced:
 
 ```mermaid
 flowchart LR
-    pull["pull"] --> img1[("base image in the<br/>container store")]
-    layer["layer"] --> img2[("built image in the container store,<br/>outliving the job")]
-    task["task"] --> tree[("file tree in the<br/>content store")]
-    task -. "container discarded" .-> gone(("∅"))
-    index["index"] --> idx[["images for<br/>several platforms"]]
+    subgraph loadk["Resolved in Load (client)"]
+        glob["glob"] --> srctree[("<i>content store</i><hr/>source tree")]
+    end
+    subgraph runk["Executed in Run (executor)"]
+        pull["pull"] --> img1[("<i>container store</i><hr/>base image")]
+        layer["layer"] --> img2[("<i>container store</i><hr/>built image")]
+        task["task"] --> tree[("<i>content store</i><hr/>output tree")]
+        task -. "container discarded" .-> gone(("∅"))
+        index["image_index"] --> idx[("<i>container store</i><hr/>image index")]
+    end
+    loadk ~~~ runk
 ```
 
-- A **pull** resolves and caches an upstream base image in the container store.
-- A **layer** builds a container filesystem layer and saves the resulting image in the container store,
-  where it persists beyond the job.
-- A **task** runs commands in an ephemeral container, discards the container when done,
+- A **`glob`** is evaluated during load: its matched files are stored in the content store and referenced in the graph
+  solely by content hash, so the executor never reads the workspace.
+- A **`pull`** resolves and caches an upstream base image in the container store.
+- A **`layer`** builds a container filesystem layer and saves the resulting image in the container store.
+- A **`task`** runs commands in an ephemeral container, discards the container when done,
   and stores only the selected output files as a tree in the content store.
-- An **index** combines multiple platform-specific images into a multi-platform OCI index.
+- An **`image_index`** combines multiple platform-specific images into a multi-platform OCI index.
 
 How these artifacts are named, validated, and cached is detailed in [Storage and identity](storage.md).
 
 ## Target identity across phases
 
-Vamos distinguishes between two kinds of package:
-
-- A **BUILD package** is a directory in a project workspace containing a `BUILD` file, addressed as `//dir:name`.
-- A **Go package** is an internal Go subsystem, such as `internal/sched`.
-
-During load, a target's identity combines its label and its configuration:
-if two targets depend on the same rule under different build configurations,
-the loader constructs two distinct nodes in the graph.
-Loader identity is tracked by `load.confLabel` in [config.go](../../internal/load/config.go),
-and the serialized execution graph is owned by [graph](../../internal/graph/doc.go).
+During load, a target is identified by its label (`//dir:name`) paired with its configuration
+(`load.confLabel` in [config.go](../../internal/load/config.go)):
+when two dependencies reference the same rule under different configurations,
+the loader evaluates it once per configuration and emits two distinct nodes in the [graph](../../internal/graph/doc.go).
 
 Once loading completes, execution ignores target labels and graph positions:
 targets are identified strictly by content address and action key,
@@ -95,12 +110,8 @@ and the `cache.ContentStore` interface.
 ```mermaid
 flowchart TB
     main["main<br/>re-exec, run command, report error"] --> cli
-
-    subgraph clientside["Client"]
-        cli["cli<br/>commands and phases"]
-        load["load<br/>Starlark → graph"]
-        finish["finish<br/>delivery"]
-    end
+    cli["cli<br/>commands and phases"]
+    load["load<br/>Starlark → graph"]
 
     subgraph localexec["Local executor (same process)"]
         local["run.Local<br/>api.Executor"]
@@ -110,9 +121,11 @@ flowchart TB
         cstore[("container store")]
     end
 
+    finish["finish<br/>delivery"]
+
     cli --> load
-    cli --> finish
     cli --> local
+    cli --> finish
     local --> lsched --> runner
     runner --> cstore
     lsched --> dir
