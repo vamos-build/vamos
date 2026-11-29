@@ -231,5 +231,5 @@
 
 ## 5. Integration
 
-- [ ] 5.1 Run `scripts/check full` and the remote smoke checks of `.agents/kb/smoke-checks.md`,
+- [x] 5.1 Run `scripts/check full` and the remote smoke checks of `.agents/kb/smoke-checks.md`,
       and verify that every scenario of the change's spec delta has a passing test.
