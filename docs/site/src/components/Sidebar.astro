@@ -8,15 +8,13 @@ const current = sectionOf(Astro.locals.starlightRoute.entry.id);
 
 <nav class="vamos-guides" aria-label="Guides">
   <ul>
-    {
-      sections.map((section) => (
-        <li>
-          <a href={htmlPath(section.prefix.replace(/\/$/, ""))} aria-current={section === current ? "true" : undefined}>
-            {section.title}
-          </a>
-        </li>
-      ))
-    }
+    {sections.map((section) => (
+      <li>
+        <a href={htmlPath(section.prefix.replace(/\/$/, ""))} aria-current={section === current ? "true" : undefined}>
+          {section.title}
+        </a>
+      </li>
+    ))}
   </ul>
 </nav>
 <Default />

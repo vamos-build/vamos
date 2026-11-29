@@ -40,16 +40,18 @@ A design document links to such a file relatively, as its readers work in the re
 and the site turns the link into the file's GitHub URL.
 Agents get the same pages as Markdown: at each page's path with `.md`, in `llms.txt` and `llms-full.txt`,
 and at the page's own URL when they ask with `Accept: text/markdown`, which `worker.mjs` answers.
-Cloudflare watches `docs/` and builds and deploys the site itself, so no CI workflow builds it,
+Cloudflare watches `docs/` and builds and deploys the site itself,
 and a change outside `docs/` never rebuilds it; that is why the guide cannot link to other files relatively.
-After changing the user guide or a design document, run `pnpm install && pnpm build` in `docs/site`;
+`scripts/check`, and so CI, also builds it, after `pnpm check` type-checks, lints and tests it.
+After changing the user guide, a design document or the site, run `pnpm install && pnpm check` in `docs/site`;
 the build fails on a link to a missing file or to a file that is not a page, but does not check anchors.
+`pnpm format` applies Prettier's formatting, which `pnpm check` requires.
+The `.mjs` files are type-checked through their JSDoc, so give a new function's parameters `@param` types.
 Astro caches rendered pages between builds, so after changing how code is highlighted,
 such as `src/code-themes.mjs`, run `pnpm exec astro build --force`, or the pages keep their old colors.
 The site's colors, fonts and diagram styling are in `src/styles/vamos.css`.
 `src/diagram-zoom.ts` opens a page's Mermaid diagram in a dialog to pan and zoom it.
-After changing `worker.mjs` or `links.mjs`, also run `pnpm test` there,
-which checks the Worker's content negotiation and the links of the Markdown pages.
+`pnpm test` checks the Worker's content negotiation and the links of the Markdown pages.
 Run `pnpm dev` there to preview with live reload, or `pnpm preview` to serve the build as Cloudflare does;
 both listen on all interfaces, since VS Code cannot forward a port bound only to the container's loopback.
 

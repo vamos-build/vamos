@@ -9,7 +9,10 @@ export const GET: APIRoute = async ({ site }) => {
   const lists = sections.map((section) => {
     const list = entries
       .filter(({ id }) => sectionOf(id) === section)
-      .map(({ id, data }) => `- [${data.title}](${url(markdownPath(slugOf(id)))})${data.description ? `: ${data.description}` : ""}`);
+      .map(
+        ({ id, data }) =>
+          `- [${data.title}](${url(markdownPath(slugOf(id)))})${data.description ? `: ${data.description}` : ""}`,
+      );
     return `## ${section.title}\n\n${list.join("\n")}\n`;
   });
   return markdownResponse(

@@ -10,7 +10,12 @@ export const collections = {
     loader: glob({
       base: "..",
       pattern: sections.map(({ dir }) => `${dir}/**/*.md`),
-      generateId: ({ entry }) => idOf(entry),
+      generateId: ({ entry }) => {
+        const id = idOf(entry);
+        // The pattern matches only the sections' files, so every entry has an id.
+        if (id === undefined) throw new Error(`${entry} is in no section of the site`);
+        return id;
+      },
     }),
     schema: docsSchema(),
   }),

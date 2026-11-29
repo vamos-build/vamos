@@ -17,6 +17,10 @@ for (const file of ["README.md", "fundamentals.md", "reference/cli.md"]) writeFi
 for (const file of ["README.md", "storage.md"]) writeFileSync(path.join(design, file), "");
 for (const file of ["main.go", "AGENTS.md", "internal/sched/doc.go"]) writeFileSync(path.join(repo, file), "");
 const from = path.join(pages, "fundamentals.md");
+/**
+ * @param {string} source
+ * @param {string} [file]
+ */
 const resolve = (source, file = from) => resolveMarkdownLinks(source, file, { docs, repo });
 const github = "https://github.com/vamos-build/vamos";
 
@@ -28,7 +32,10 @@ test("links to pages go to their Markdown", () => {
 });
 
 test("a relative link to a file that is not a page throws", () => {
-  assert.throws(() => resolve("[main](../../main.go)"), /link to \.\.\/\.\.\/main\.go, which is not a page; use its GitHub URL/);
+  assert.throws(
+    () => resolve("[main](../../main.go)"),
+    /link to \.\.\/\.\.\/main\.go, which is not a page; use its GitHub URL/,
+  );
   assert.throws(() => resolve("[ref](reference/)"), /link to reference\/, which is not a page/);
 });
 
@@ -70,7 +77,10 @@ test("a link to a missing file throws", () => {
 });
 
 test("a query and every fragment are kept", () => {
-  assert.equal(resolve("[a](reference/cli.md?plain=1#L3) [b](reference/cli.md#one#two)"), "[a](/reference/cli.md?plain=1#L3) [b](/reference/cli.md#one#two)");
+  assert.equal(
+    resolve("[a](reference/cli.md?plain=1#L3) [b](reference/cli.md#one#two)"),
+    "[a](/reference/cli.md?plain=1#L3) [b](/reference/cli.md#one#two)",
+  );
 });
 
 test("a link to a directory goes to its README's page", () => {

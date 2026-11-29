@@ -1,9 +1,15 @@
+/** @typedef {{ ASSETS: { fetch(request: Request): Promise<Response> } }} Env The Worker's bindings: its static assets. */
+
 /**
  * Serves the site's pages, giving a page's Markdown instead of its HTML to a client that prefers it,
  * as an agent asking with `Accept: text/markdown` does.
  * It runs for every request but those for scripts, styles and the search index, which go straight to their assets.
  */
 export default {
+  /**
+   * @param {Request} request
+   * @param {Env} env
+   */
   async fetch(request, env) {
     let response;
     const url = new URL(request.url);
@@ -27,6 +33,7 @@ export default {
  * Reports whether an Accept header prefers text/markdown to text/html.
  * Each type takes the quality of its most specific matching range, as RFC 9110 says.
  * A tie goes to Markdown only when the header names text/markdown itself, so `*\/*` alone gets HTML.
+ * @param {string} accept
  */
 export function prefersMarkdown(accept) {
   const ranges = accept
@@ -37,7 +44,9 @@ export function prefersMarkdown(accept) {
       return { name, q: q ? Number(q.slice(2)) : 1 };
     })
     .filter(({ name, q }) => name && !Number.isNaN(q));
+  /** @param {string} type */
   const match = (type) => {
+    /** @param {string} name */
     const specificity = (name) => (name === type ? 3 : name === `${type.split("/")[0]}/*` ? 2 : name === "*/*" ? 1 : 0);
     let best = { q: 0, specificity: 0 };
     for (const { name, q } of ranges) {

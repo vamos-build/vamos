@@ -3,7 +3,7 @@
 # See .agents/kb/testing.md for when to run which tier.
 #
 #   scripts/check         build, golangci-lint (go vet, gofmt and the linters .golangci.yml enables),
-#                         markdownlint-cli2, buildifier, govulncheck, short tests
+#                         markdownlint-cli2, the docs site's checks and build, buildifier, govulncheck, short tests
 #   scripts/check full    all of that, then the full test suite, which builds images: needs root and network
 set -eu
 
@@ -17,7 +17,7 @@ esac
 
 cd -- "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 
-for tool in go golangci-lint markdownlint-cli2 buildifier govulncheck; do
+for tool in go golangci-lint markdownlint-cli2 pnpm buildifier govulncheck; do
     command -v "$tool" >/dev/null || {
         echo "scripts/check: $tool isn't installed; the devcontainer has it, so rebuild it" >&2
         exit 1
@@ -37,6 +37,12 @@ golangci-lint run
 # Every Markdown file, but those that .markdownlint-cli2.jsonc skips.
 step 'markdown'
 markdownlint-cli2
+
+# The docs site's type check, ESLint, Prettier and tests, then its build,
+# which fails on a broken relative link in the user or developer guide; pnpm runs the version package.json pins.
+step 'docs site'
+pnpm --dir docs/site install --frozen-lockfile
+pnpm --dir docs/site check
 
 # Every BUILD, BUILD.vms, WORKSPACE and .star file, listed by git since buildifier -r misses BUILD.vms,
 # with the warnings and tables that .buildifier.json gives. .agents/kb/development.md shows how to fix them.
