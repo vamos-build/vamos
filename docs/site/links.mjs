@@ -30,11 +30,14 @@ function sectionOfFile(file) {
 }
 
 /**
- * Returns the section of a page from its collection id: the one with the longest prefix that the id starts with.
+ * Returns the section of a page from its collection id: the one with the longest prefix that the id starts with,
+ * or whose index the page is, as "developer" is the developer guide's, which `idOf` gives no trailing slash.
  * @param {string} id
  */
 export function sectionOf(id) {
-  return sections.filter(({ prefix }) => id.startsWith(prefix)).sort((a, b) => b.prefix.length - a.prefix.length)[0];
+  return sections
+    .filter(({ prefix }) => id.startsWith(prefix) || `${id}/` === prefix)
+    .sort((a, b) => b.prefix.length - a.prefix.length)[0];
 }
 
 /**

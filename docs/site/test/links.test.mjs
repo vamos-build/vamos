@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { idOf, resolveMarkdownLinks } from "../links.mjs";
+import { idOf, resolveMarkdownLinks, sectionOf, sections } from "../links.mjs";
 
 const repo = mkdtempSync(path.join(tmpdir(), "links-"));
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -117,4 +117,14 @@ test("a README takes its directory's id, as Starlight gives an index page, but t
   assert.equal(idOf("developer/README.md"), "developer");
   assert.equal(idOf("developer/storage.md"), "developer/storage");
   assert.equal(idOf("other/page.md"), undefined);
+});
+
+test("a page belongs to the section it is under, or whose index it is", () => {
+  const [user, developer] = sections;
+  assert.equal(sectionOf("index"), user);
+  assert.equal(sectionOf("install"), user);
+  assert.equal(sectionOf("developer"), developer);
+  assert.equal(sectionOf("developer/storage"), developer);
+  // A user guide page whose name only starts with the section's directory's.
+  assert.equal(sectionOf("developers"), user);
 });
