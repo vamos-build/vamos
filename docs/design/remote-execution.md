@@ -217,7 +217,6 @@ flowchart TD
 
 After loading completes, `Scheduler.runPlatform` sets `sched.Request.RunPlatform` (outside the action key) to pick
 which worker pool handles each action.
-Emulated actions require explicit client opt-in via `--emulate` (`sched.Options.OptIn` / `api.GraphRequest.Emulate`).
 
 ```mermaid
 flowchart TD
@@ -230,10 +229,13 @@ flowchart TD
     cmdsP -- "no" --> any["runs on a preferred worker,<br/>or any worker if none is registered"]
     cmds -- "no" --> any
     cmdsP -- "yes" --> runP["runs natively on a worker of P"]
-    cmds -- "yes" --> emu["must run emulated on<br/>an exec-platform worker"]
-    emu --> permit{"--emulate given?"}
-    permit -- "yes" --> runemu["runs emulated, provenance records emulation"]
-    permit -- "no" --> refuse["target refused before running"]
+    cmds -- "yes" --> hit{"Cache hit or in-flight<br/>emulated attempt?"}
+    hit -- "yes" --> reuse["reused or joined<br/>(even without<br/>--emulate)"]
+    hit -- "no (fresh dispatch)" --> permit{"Client gave<br/>--emulate?"}
+    permit -- "no" --> refuse1["refused: emulation not permitted"]
+    permit -- "yes" --> offered{"Deployment emulates P?<br/>(--offer-emulated or<br/>registered worker)"}
+    offered -- "no" --> refuse2["refused: no worker emulates P"]
+    offered -- "yes" --> runemu["runs emulated on an exec-platform worker,<br/>provenance records emulation"]
 ```
 
 Worker matching enforces these platform rules:
@@ -244,6 +246,10 @@ Worker matching enforces these platform rules:
   registered.
 - **Emulated platforms**: Command-running actions for non-native platforms run on the build's `EXEC_PLATFORM` on a
   worker advertising an emulator for the target architecture.
+  Starting a fresh emulated attempt requires both client opt-in via `--emulate` (`sched.Options.OptIn` /
+  `api.GraphRequest.Emulate`) and deployment support through `--offer-emulated` (`Config.Emulated`) or a currently
+  registered worker;
+  callers without `--emulate` can still reuse cached results or join an already-permitted in-flight attempt.
   Workers inspect `/proc/sys/fs/binfmt_misc` at startup solely to report which foreign architectures their host kernel
   can emulate when registering.
 - **Command-free actions**: Actions that run no commands (such as `add()`-only layers) prefer a worker of their
@@ -454,8 +460,10 @@ sequenceDiagram
     Co-->>C: refused: run the command again
 ```
 
-Pruning refuses to run while any job is open or attempts from ended jobs may still be settling (`api.ErrSettling`),
-and executes in strict order:
+Pruning refuses to run (`api.ErrSettling` or busy) during the first lease duration after coordinator startup
+(when an attempt from an earlier coordinator instance may still be running until it fences itself),
+while any job is open, or while attempts from ended jobs are still live or settling.
+Once admitted, it executes in strict order:
 
 1. **Clear content blobs before records**: Clearing records advances the generation counter, so any client admitted
    under the new generation uploads sources into a content store that is no longer being wiped.

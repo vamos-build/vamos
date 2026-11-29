@@ -174,8 +174,8 @@ Before accepting a local image, the runner verifies it matches both the recorded
 and the requested architecture.
 
 Cache invalidation is independent of tag resolution:
-`--rebuild` re-runs target roots without re-resolving base pulls, while `vamos update` refreshes `vamos.lock`
-against upstream registries.
+`--rebuild` re-runs only the requested target roots and their index members (leaving dependencies able to reuse cached
+results and without re-resolving base pulls), while `vamos update` refreshes `vamos.lock` against upstream registries.
 
 ## Target history
 
@@ -190,7 +190,7 @@ On a cache miss, `sched.attribute` classifies the cause in priority order:
 
 | Cause | Meaning |
 | --- | --- |
-| `forced` | `--rebuild` explicitly named the target |
+| `forced` | `--rebuild` forced the target (a requested root or index member) |
 | `lost` | A cached result was found but failed validation, or this exact action key already appears in history (so its result was pruned or evicted) |
 | `new` | History has no prior entry under the current `sched.ActionVersion` |
 | `own-inputs` | Comparing against the closest prior entry (most recent breaking ties), the target's own steps, config, or source files changed |

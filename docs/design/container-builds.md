@@ -96,7 +96,11 @@ flowchart LR
 
 - For `load` and `save`, the local executor runs an **export job** that writes the image's layers and manifest
   as blobs into the content store.
-  Finish then reads them through an OCI layout and streams them directly to the local Docker daemon or an OCI archive.
+  Finish reads them through an OCI layout and writes a Docker-format tarball (`docker-archive`, importable by
+  `docker load`):
+  `vamos save` stages the tarball beside the destination and renames it into place,
+  while `vamos load` writes a temporary tarball first and sends it to the Docker daemon with the Docker client
+  (so `$DOCKER_HOST`, `$DOCKER_CERT_PATH`, and `$DOCKER_TLS_VERIFY` work uniformly).
 - For `push` and `publish`, delivery normally runs as a job on the executor using the executor's registry credentials.
   Passing `--push-from=client` moves delivery into the finish phase instead, using the client's credentials and
   local registry settings (`--tls-verify`).

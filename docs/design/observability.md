@@ -5,8 +5,8 @@ description: "Built-in build traces (--trace), stored manifests and attempt trac
 
 Vamos builds all of its observability—local `--trace` files, OpenTelemetry distributed traces, and span-derived metrics
 with exemplars—on a single pipeline of recorded spans.
-Every executor always records spans for every job and shared attempt, trims them to bounded snapshots, and writes them
-to the content store.
+Executors record spans for traced jobs and shared attempts, trim them to bounded snapshots,
+and write them to the content store.
 On a remote coordinator, those same trimmed snapshots also feed the OpenTelemetry bridge.
 
 ```mermaid
@@ -46,7 +46,8 @@ Package boundaries keep the OpenTelemetry SDK isolated in [telemetry](../../inte
 
 ## Build traces
 
-Every job records a trace regardless of whether the client passed `--trace`.
+Every build, push, publish, and local export job records a trace regardless of whether the client passed `--trace`;
+prune jobs return without one because pruning clears the content store.
 Rather than streaming spans over the live event channel, executors store traces as immutable blobs in the content store.
 Keeping traces in the content store lets any client inspect a build after it finishes,
 and lets later cache hits point back to the trace of the run that originally produced the cached artifact.
@@ -121,8 +122,8 @@ clock:
 
 ### Bounds, costs, and transfer progress
 
-Because every job records traces, `tracing.Enabled` checks do not spare an executor from preparing trace arguments,
-so trace-only arguments must stay cheap.
+Because traced jobs always record spans, `tracing.Enabled` checks do not spare an executor from preparing trace
+arguments, so trace-only arguments must stay cheap.
 Each recorder retains at most twice `tracing.MaxTraceSize` of spans in memory, and every stored trace is trimmed to
 `tracing.MaxTraceSize`.
 The 10-second save deadlines rely on the content store honoring its context: a stalled local disk that ignores
@@ -303,8 +304,10 @@ and are omitted from this list.
 
 - **`vamos_attempts`** — gauge, labels: `state`, `platform`
 
-  Current attempts in flight: `queued` (labelled by target platform) or `running` (labelled by the worker's platform).
-  Work that runs no commands uses platform `any`, matching its try metrics.
+  Current attempts in flight (`queued` or `running`).
+  `platform` is the execution platform (`RunPlatform`) while queued and the worker's platform while running—so an
+  `arm64` build queued for emulation on `amd64` is labelled `linux/amd64`.
+  Work that runs no commands uses `any`, matching its try metrics.
 
 - **`vamos_workers`** — gauge, labels: `platform`
 

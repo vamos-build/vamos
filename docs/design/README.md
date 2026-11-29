@@ -8,7 +8,7 @@ executes that graph using the buildah library on an executor,
 and pushes images or writes files.
 The executor runs either locally within the client process or remotely as a coordinator distributing actions to workers.
 
-This diagram follows a build through its three phases: load, build and finish.
+This diagram follows a build through its three phases: load, run and finish.
 It shows two of the ways a build can finish: push to a registry, or write files locally.
 Vamos can also save an image archive and load into Docker.
 
@@ -28,7 +28,7 @@ sequenceDiagram
       deactivate client
    end
    rect rgba(127, 127, 127, 0.1)
-      Note over client, registry: Build
+      Note over client, registry: Run
       client->>+exec: Submit job
       exec->>storage: Read graph and sources
       exec->>registry: Read source images
@@ -60,7 +60,7 @@ remote execution and observability each layer on top in a dedicated page.
 ### Core build model
 
 1. [Architecture](architecture.md): Start here.
-   Introduces the three phases (load, run, finish), the four target kinds, target identity across phases,
+   Introduces the three phases (load, run, finish), the five target kinds, target identity across phases,
    and the client/executor boundary.
 2. [Storage and identity](storage.md):
    Explains the four stores (content, record, container, and tool caches), action keys, image identity,

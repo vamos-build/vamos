@@ -163,8 +163,10 @@ Sharing enforces these coordination rules:
 
 - **Cache miss attachment**: An ordinary job hitting a cache miss attaches to an existing in-flight attempt for the
   same action key, including one started by a forced rebuild.
-- **Forced rebuilds**: A `--rebuild` job bypasses cache lookups and never attaches to an existing attempt.
-  Its new attempt replaces the key's active slot so subsequent jobs attach to the newer execution.
+- **Forced rebuilds**: For the requested roots and their index members, `--rebuild` bypasses cache
+  lookups and never attaches to an existing attempt; dependencies can still reuse cached results or attach to in-flight
+  attempts.
+  A forced rebuild's new attempt replaces the key's active slot so subsequent jobs attach to the newer execution.
 - **Result delivery**: Every attached job receives the attempt's outcome (with logs replayed to late joiners),
   and the latest completed attempt updates the record store.
 - **Cancellation**: Cancelling a job detaches it from shared attempts.
