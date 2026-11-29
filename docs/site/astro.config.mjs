@@ -39,5 +39,11 @@ export default defineConfig({
       routeMiddleware: "./src/routeData.ts",
       sidebar,
     }),
+    {
+      name: "vamos-diagram-zoom",
+      hooks: {
+        "astro:config:setup": ({ injectScript }) => injectScript("page", `import "/src/diagram-zoom.ts";`),
+      },
+    },
   ],
 });

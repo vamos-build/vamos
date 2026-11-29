@@ -45,6 +45,7 @@ the build fails on a link to a missing file or to a file that is not a page, but
 Astro caches rendered pages between builds, so after changing how code is highlighted,
 such as `src/code-themes.mjs`, run `pnpm exec astro build --force`, or the pages keep their old colors.
 The site's colors, fonts and diagram styling are in `src/styles/vamos.css`.
+`src/diagram-zoom.ts` opens a page's Mermaid diagram in a dialog to pan and zoom it.
 After changing `worker.mjs` or `links.mjs`, also run `pnpm test` there,
 which checks the Worker's content negotiation and the links of the Markdown pages.
 Run `pnpm dev` there to preview with live reload, or `pnpm preview` to serve the build as Cloudflare does;
