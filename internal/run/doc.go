@@ -34,6 +34,9 @@
 // caches, as it reads the graph, with graph.CheckWorkspaceName, and fails before anything runs if it breaks the rules
 // of a name, or is empty without api.GraphRequest.NoToolCaches; Local.ServeAsCoordinator, which vamos coordinator
 // --local sets, skips that check and gives every attempt empty caches, since its clients' workspaces are their own.
+// A worker's attempt keeps the workspace's caches only under the AttemptInput.ToolCacheRoot its worker chose, and only
+// for a request whose workspace name passes graph.CheckWorkspaceName; any other gets empty caches rather than a
+// failure, since the coordinator checks no names and doesn't know which of its workers keep caches.
 // Delivery follows successful execution.
 //
 // # Changes
@@ -52,10 +55,11 @@
 // pull.go resolves tags, completes tag instances, maps a registry to its pull-through cache in mirror, and supplies
 // platform contexts.
 // toolcache.go lends a target's tool caches to its run() steps: openToolCaches gives each the workspace's directory
-// in the build cache for the environment that sched.Request.CacheEnvironments names for it, failing the attempt
-// before its steps if it names none, which persistentToolCache makes on first use, or, for a worker's runner, a local
+// in the build cache, or the worker's root for the attempt, for the environment that sched.Request.CacheEnvironments
+// names for it, failing the attempt before its steps if it names none, which persistentToolCache makes on first use,
+// putting back a missing data directory with RENAME_NOREPLACE, or, for a runner without a root, a local
 // coordinator's or a request that asks, an empty one of the attempt's own in its container's directory, which delete
-// removes before the container.
+// removes before the container; a cache whose data can't be put back is given empty, and logged through logf.
 // A result's provenance records each cache's label, whether it was given empty, and the environment of a workspace's
 // cache, as environmentRecord gives it.
 // resolveIn follows a cache path in the container as the container would; beforeSteps, beforeRun and

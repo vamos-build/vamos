@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -280,4 +281,62 @@ func (c *containment) leftovers() ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+// killTree kills every process in the attempt's cgroup and those beneath it, without waiting; a cgroup that is gone
+// holds none.
+func (c *containment) killTree(id string) error {
+	err := os.WriteFile(filepath.Join(c.path(id), "cgroup.kill"), []byte("1"), 0o644)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// populated reports whether the attempt's cgroup, or any beneath it, holds a process, as its cgroup.events says; a
+// cgroup that is gone holds none.
+func (c *containment) populated(id string) (bool, error) {
+	events, err := os.ReadFile(filepath.Join(c.path(id), "cgroup.events"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	for line := range strings.SplitSeq(string(events), "\n") {
+		if v, ok := strings.CutPrefix(line, "populated "); ok {
+			return strings.TrimSpace(v) != "0", nil
+		}
+	}
+	return false, fmt.Errorf("the cgroup of attempt %s says nothing of whether it is populated", id)
+}
+
+// removeTree removes the attempt's cgroup and every cgroup beneath it, from the bottom up, which must be empty, and
+// returns nil only once the attempt's cgroup is gone; one that is gone is removed already, and a cgroup beneath it
+// that goes as the tree is walked is passed over.
+func (c *containment) removeTree(id string) error {
+	top := c.path(id)
+	var dirs []string
+	err := filepath.WalkDir(top, func(path string, e os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, dir := range slices.Backward(dirs) {
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing the cgroup %s: %w", dir, err)
+		}
+	}
+	if _, err := os.Lstat(top); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the cgroup %s is still there: %w", top, cmp.Or(err, error(syscall.EBUSY)))
+	}
+	return nil
 }

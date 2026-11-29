@@ -64,9 +64,13 @@ type localRunner struct {
 	// pullThrough maps each upstream registry to the pull-through cache that mirrors it, by host; empty pulls
 	// from upstream directly, as the local executor does.
 	pullThrough map[string]string
-	// toolCacheRoot is where the workspaces' tool caches are kept, in the build cache, under its lock; "" keeps none,
-	// giving every attempt empty caches of its own, as a worker's runner and a local coordinator's do.
+	// toolCacheRoot is where the workspaces' tool caches are kept: in the build cache, under its lock, or, for a
+	// worker started with --tool-caches, where its assignment loop chose for the attempt's cache epoch; "" keeps none,
+	// giving every attempt empty caches of its own, as other workers' runners and a local coordinator's do.
 	toolCacheRoot string
+	// logf, if set, receives what the runner carries on without, for an operator, such as a cache it couldn't
+	// repair; an attempt's subprocess sends it to the worker's log.
+	logf func(format string, args ...any)
 }
 
 // builderOptions returns the options of a target's builder, from the image from.

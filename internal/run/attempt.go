@@ -13,6 +13,7 @@ import (
 
 	"github.com/vamos-build/vamos/internal/api"
 	"github.com/vamos-build/vamos/internal/cache"
+	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/remote"
 	"github.com/vamos-build/vamos/internal/sched"
 	"github.com/vamos-build/vamos/internal/tracing"
@@ -148,6 +149,10 @@ func attempt(ctx context.Context, input AttemptInput, w *lineWriter, options sto
 		attempt:         input.Attempt,
 		cacheRepository: input.CacheRepository,
 		pullThrough:     input.PullThrough,
+		toolCacheRoot:   attemptToolCacheRoot(input),
+		logf: func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "attempt %s: %s\n", input.Attempt, fmt.Sprintf(format, args...))
+		},
 	}
 	switch {
 	case input.Request != nil:
@@ -164,6 +169,17 @@ func attempt(ctx context.Context, input AttemptInput, w *lineWriter, options sto
 		return rep
 	}
 	return failed(errors.New("the attempt asks for nothing"))
+}
+
+// attemptToolCacheRoot returns where the attempt input keeps the workspace's tool caches: the root its worker chose,
+// if its request names a valid workspace, and otherwise "", which gives every cache empty. A request without a valid
+// name gets empty caches rather than a failure, since the coordinator checks no names and doesn't know which workers
+// keep caches, so that a request builds the same on every worker of a pool.
+func attemptToolCacheRoot(input AttemptInput) string {
+	if input.ToolCacheRoot == "" || input.Request == nil || graph.CheckWorkspaceName(input.Request.Workspace) != nil {
+		return ""
+	}
+	return input.ToolCacheRoot
 }
 
 // RemoveAttempt removes the container that the attempt id left in the store that options describe, and its mounts,

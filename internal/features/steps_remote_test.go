@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/remote"
 	"github.com/vamos-build/vamos/internal/run"
+	"github.com/vamos-build/vamos/internal/sched"
 	"github.com/vamos-build/vamos/internal/testenv"
 	"github.com/vamos-build/vamos/internal/tracing"
 	"go.podman.io/storage"
@@ -376,19 +378,37 @@ func onTheCoordinator(url string) option {
 // worker, which builds in stores of its own, registers with it. It waits until the worker has registered.
 func (w *world) GivenACoordinatorWithAWorker(args ...string) {
 	w.t.Helper()
-	w.startCoordinatorWithWorkers(1, 2, args)
+	w.startCoordinatorWithWorkers(1, 2, args, nil, false)
+}
+
+// GivenACoordinatorWithAWorkerStartedWith starts a coordinator as GivenACoordinatorWithAWorker does, with no
+// arguments of its own, and its worker with args, such as --tool-caches.
+func (w *world) GivenACoordinatorWithAWorkerStartedWith(args ...string) {
+	w.t.Helper()
+	w.startCoordinatorWithWorkers(1, 2, nil, args, false)
+}
+
+// GivenACoordinatorFromBeforeCacheEpochsWithAWorkerStartedWith starts a coordinator and its worker, with args, as
+// GivenACoordinatorWithAWorkerStartedWith does, but the worker reaches the coordinator through a line that makes it
+// one from before workers kept tool caches: its registration and assignments carry no cache epoch, its requests no
+// cache environments, and each task's and layer's asks for empty tool caches.
+func (w *world) GivenACoordinatorFromBeforeCacheEpochsWithAWorkerStartedWith(args ...string) {
+	w.t.Helper()
+	w.startCoordinatorWithWorkers(1, 2, nil, args, true)
 }
 
 // GivenACoordinatorWithTwoWorkers starts a coordinator as GivenACoordinatorWithAWorker does, but with two workers of
 // one slot each, each reaching it through a line of its own, which WhenTheWorkerRunningAStepIsStopped cuts.
 func (w *world) GivenACoordinatorWithTwoWorkers(args ...string) {
 	w.t.Helper()
-	w.startCoordinatorWithWorkers(2, 1, args)
+	w.startCoordinatorWithWorkers(2, 1, args, nil, false)
 }
 
-// startCoordinatorWithWorkers starts a coordinator, with args, and n workers of capacity slots, as
-// GivenACoordinatorWithAWorker says; with more than one, each through a workerLine.
-func (w *world) startCoordinatorWithWorkers(n, capacity int, args []string) {
+// startCoordinatorWithWorkers starts a coordinator, with args, and n workers of capacity slots, each with workerArgs,
+// as GivenACoordinatorWithAWorker says; with more than one, each through a workerLine, and, if older, through a line
+// that makes the coordinator one from before cache epochs. A single worker can be restarted, by
+// WhenTheWorkerIsStoppedAndStartedAgain.
+func (w *world) startCoordinatorWithWorkers(n, capacity int, args, workerArgs []string, older bool) {
 	w.t.Helper()
 	w.hasNoCoordinator()
 	workerStores := testenv.PrivateStores(w.t)
@@ -437,15 +457,104 @@ func (w *world) startCoordinatorWithWorkers(n, capacity int, args []string) {
 			w.workerLines = append(w.workerLines, line)
 			reaches = line.url
 		}
+		if older {
+			reaches = w.newOlderCoordinatorLine(address)
+		}
 		stores := workerStores
 		if i > 0 {
 			stores = testenv.PrivateStores(w.t)
 		}
-		worker := w.serve(ctx, &stores.Options, "worker", "--coordinator", reaches, "--capacity", fmt.Sprint(capacity))
-		registered = append(registered, worker)
-		// As the worker says, rather than as the coordinator's platforms do, which --offer gives before any registers.
-		worker.waitFor(w.t, "worker: registered as ", coordinator)
+		command := append([]string{"worker", "--coordinator", reaches, "--capacity", fmt.Sprint(capacity)},
+			w.allAtPlaceholders(workerArgs)...)
+		start := func() (*server, context.CancelFunc) {
+			workerCtx, stop := context.WithCancel(ctx)
+			worker := w.serve(workerCtx, &stores.Options, command...)
+			registered = append(registered, worker)
+			// As the worker says, rather than as the coordinator's platforms do, which --offer gives before any
+			// registers.
+			worker.waitFor(w.t, "worker: registered as ", coordinator)
+			return worker, stop
+		}
+		worker, stop := start()
+		if n == 1 {
+			w.restartWorker = func() {
+				w.t.Helper()
+				stop()
+				if err := worker.wait(w.t, time.Minute); err != nil {
+					w.t.Fatalf("the worker ended with %v", err)
+				}
+				worker, stop = start()
+			}
+		}
 	}
+}
+
+// WhenTheWorkerIsStoppedAndStartedAgain stops the worker that GivenACoordinatorWithAWorkerStartedWith started, as an
+// interrupt does, and starts it again, with the same arguments, on the same stores, waiting until it has registered.
+// It stops the scenario if the worker ended with an error, or no step started a single worker.
+func (w *world) WhenTheWorkerIsStoppedAndStartedAgain() {
+	w.t.Helper()
+	if w.restartWorker == nil {
+		w.t.Fatal("no Given step started a single worker to restart")
+	}
+	w.restartWorker()
+}
+
+// newOlderCoordinatorLine starts a line to the coordinator at address that makes it, to a worker, one from before
+// workers kept tool caches, as GivenACoordinatorFromBeforeCacheEpochsWithAWorkerStartedWith says, until the scenario
+// ends, and returns its URL.
+func (w *world) newOlderCoordinatorLine(address string) string {
+	w.t.Helper()
+	backend, err := url.Parse(address)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	proxy := &httputil.ReverseProxy{FlushInterval: -1, Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(backend)
+	}}
+	proxy.ModifyResponse = func(r *http.Response) error {
+		// remote's pathWorkers, /v1/workers, and pathAssignments, /v1/workers/{id}/assignments
+		registration := r.Request.Method == http.MethodPost && strings.HasSuffix(r.Request.URL.Path, "/workers")
+		assignment := strings.HasSuffix(r.Request.URL.Path, "/assignments") && r.StatusCode == http.StatusOK
+		if !registration && !assignment {
+			return nil
+		}
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil {
+			return err
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		delete(fields, "cache_epoch")
+		if req, ok := fields["request"].(map[string]any); ok {
+			delete(req, "cache_environments")
+			if action, ok := req["action"].(map[string]any); ok && action["kind"] != sched.KindResolve {
+				req["no_tool_caches"] = true
+			}
+		}
+		if body, err = json.Marshal(fields); err != nil {
+			return err
+		}
+		body = append(body, '\n')
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		return nil
+	}
+	// Requests in flight, such as a poll for an assignment, end as the scenario does, rather than hold up Close.
+	ending, end := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(ending, cancel)()
+		proxy.ServeHTTP(rw, r.WithContext(ctx))
+	}))
+	w.t.Cleanup(server.Close)
+	w.t.Cleanup(end) // after server.Close's, so first
+	return server.URL
 }
 
 // workerLease is the lease of GivenACoordinatorWithAWorker's coordinator: short, so that it settles quickly.

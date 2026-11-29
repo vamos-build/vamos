@@ -27,6 +27,9 @@ type Config struct {
 	Coordinator string               // the coordinator's URL
 	Store       storage.StoreOptions // the container store that attempts build in
 	Capacity    int                  // how many attempts to run at once
+	// ToolCaches keeps each workspace's tool caches between attempts, under the coordinator's cache epoch, beside the
+	// container store; false gives every cache empty.
+	ToolCaches bool
 	// Child returns the command that runs one attempt as a subprocess: this binary as `vamos attempt`,
 	// which Child in child.go serves; tests run their own binary.
 	Child func(ctx context.Context) *exec.Cmd
@@ -47,6 +50,13 @@ type Worker struct {
 	client  *remote.WorkerClient
 	contain *containment
 	metrics *metrics
+	// tc keeps the workspaces' tool caches, for a worker started with ToolCaches whose graph root resolves; nil keeps
+	// none. Run makes it.
+	tc *toolCaches
+	// configureToolCaches, if set, runs once Run has made tc, before its cleanup loop starts; tests set it.
+	configureToolCaches func(*toolCaches)
+	// beforeAttempt, if set, runs in each attempt's goroutine before the attempt; tests set it to delay one.
+	beforeAttempt func(id string)
 
 	mu       sync.Mutex
 	reg      remote.Registration
@@ -122,6 +132,30 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err := w.cleanLeftovers(ctx); err != nil {
 		w.logf("cleaning up after an earlier run: %v", err)
 	}
+	if w.cfg.ToolCaches {
+		tc, err := newToolCaches(w.cfg.Store.GraphRoot, w.contain, w.logf)
+		if err != nil {
+			w.logf("keeping no tool caches: %v", err)
+		} else {
+			if w.configureToolCaches != nil {
+				w.configureToolCaches(tc)
+			}
+			w.mu.Lock()
+			w.tc = tc // before the goroutines that read it start
+			w.mu.Unlock()
+			// The cleanup loop has a context of its own, which ends as Run returns, once the attempts are killed.
+			cctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tc.cleanup(cctx)
+			}()
+			defer func() {
+				stop()
+				<-done
+			}()
+		}
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		reg, err := w.register(ctx)
@@ -171,6 +205,7 @@ func (w *Worker) register(ctx context.Context) (remote.Registration, error) {
 	w.mu.Lock()
 	w.reg = reg
 	w.mu.Unlock()
+	w.tc.registered(reg) // before the first poll
 	return reg, nil
 }
 
@@ -211,17 +246,26 @@ func (w *Worker) work(ctx context.Context, reg remote.Registration) error {
 		if a == nil {
 			continue
 		}
-		w.start(ctx, reg, a, assigned)
+		// Chosen here, one at a time, in the order the coordinator made them, before any goroutine runs.
+		root, pinned := w.tc.choose(a)
+		w.start(ctx, reg, a, assigned, root, pinned)
 	}
 }
 
-// start runs the assignment a in a goroutine of its own.
-func (w *Worker) start(ctx context.Context, reg remote.Registration, a *remote.Assignment, assigned time.Time) {
+// start runs the assignment a in a goroutine of its own, keeping the workspace's tool caches under root, "" for
+// none, whose epoch it pinned if pinned says so.
+func (w *Worker) start(ctx context.Context, reg remote.Registration, a *remote.Assignment, assigned time.Time,
+	root string, pinned bool) {
 	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &running{id: a.Attempt, cancel: cancel, done: make(chan struct{})}
 	w.mu.Lock()
 	w.attempts[a.Attempt] = r
 	w.mu.Unlock()
+	epoch := ""
+	if pinned {
+		epoch = a.CacheEpoch
+	}
+	w.tc.track(a.Attempt, epoch) // before its cgroup is made
 	go func() {
 		defer close(r.done)
 		defer func() {
@@ -229,7 +273,11 @@ func (w *Worker) start(ctx context.Context, reg remote.Registration, a *remote.A
 			delete(w.attempts, a.Attempt)
 			w.mu.Unlock()
 		}()
-		w.attempt(actx, reg, a, assigned)
+		defer w.tc.ended(a.Attempt) // nothing creates, enters or uses its cgroup after
+		if w.beforeAttempt != nil {
+			w.beforeAttempt(a.Attempt)
+		}
+		w.attempt(actx, reg, a, assigned, root)
 	}()
 }
 

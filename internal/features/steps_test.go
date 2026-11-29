@@ -102,6 +102,7 @@ type world struct {
 	workerLines      []*workerLine
 	coordinatorCache string             // GivenACoordinatorWithAWorker's coordinator's --cache-dir
 	stopCoordinator  func() error       // interrupts it alone, and returns what it ended with
+	restartWorker    func()             // stops a single worker and starts it again on the same stores
 	interruptLocal   context.CancelFunc // interrupts it
 	localErr         error              // what it ended with, once interrupted
 	localTook        time.Duration      // how long it took to end, once interrupted

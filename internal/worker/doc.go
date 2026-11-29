@@ -21,6 +21,15 @@
 // a publication's tags with them, since a coordinator contacts no destination registry itself.
 // At registration the worker reports the platforms it emulates, read from the enabled qemu handlers in binfmt_misc,
 // so that the coordinator sends it emulated work for them and no other.
+// A worker started with Config.ToolCaches keeps the workspaces' tool caches under
+// <cacheDir>/worker-tool-caches/<digest of its graph root>/<cache epoch>/, the epoch the coordinator names with each
+// assignment and registration: its assignment loop chooses each attempt's root in memory, in the order the coordinator
+// made the assignments, makes every valid epoch it is given current, and pins the epoch of an attempt given persistent
+// caches until the attempt's cgroup subtree is gone; no epoch is moved or deleted while an attempt that mounts it
+// runs. Its cleanup loop, the only one that touches the caches on disk, sets aside every other epoch, by renaming it
+// beside the root and deleting it, reserving it meanwhile so that its assignments get empty caches, and sets nothing
+// aside while cgroups an earlier run left still hold processes, or the worker's cgroups can't be listed; it records
+// every attempt cgroup it makes before making it, so that no listing counts one of this run's as an earlier run's.
 //
 // # Lifecycle
 //
@@ -51,7 +60,8 @@
 // # Changes
 //
 // cgroup.go owns containment; worker.go registration and the work loop; attempt.go one attempt's subprocess,
-// heartbeats, fencing and relay; emulation.go reads the binfmt_misc handlers; metrics.go the worker's counters.
+// heartbeats, fencing and relay; toolcache.go the tool caches of a worker started with --tool-caches and their
+// cleanup loop; emulation.go reads the binfmt_misc handlers; metrics.go the worker's counters.
 // ChildFromEnv and TestChild let a test binary be the subprocess.
 // worker_test.go runs a worker against an in-process coordinator and registry.
 package worker

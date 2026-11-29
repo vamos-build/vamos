@@ -72,6 +72,7 @@ classDiagram
         +SetTag(name, r)
         +ClearResults() int
         +Generation() uint64
+        +CacheEpoch() (uint64, string)
         +History(name) History
         +Newest(name) HistoryHead
         +AddHistory(name, entry, trees, keep)
@@ -200,8 +201,9 @@ or the record wasn't used for a week, so that `Used` follows reuse within a week
 
 ## Tool caches
 
-A [tool cache](../user/reference/build/tool-cache.md) is a directory that a standalone local executor keeps between
-builds and bind-mounts into the `run()` steps of the targets that mount it, such as Go's build cache.
+A [tool cache](../user/reference/build/tool-cache.md) is a directory that a standalone local executor,
+or a coordinator's worker started with `--tool-caches`, keeps between builds
+and bind-mounts into the `run()` steps of the targets that mount it, such as Go's build cache.
 It is storage beside the three stores, never one of them: nothing in it is content-addressed or recorded,
 and no key, record or image names what it holds.
 
@@ -212,7 +214,7 @@ So the key covers how a mount shapes the container, its path, the cache's label,
 and never what the cache holds, whether it holds anything, where the executor keeps it, the workspace's name or the
 environment it is kept apart for, which travel in `sched.Request` as execution metadata.
 Because a cache never changes a result, any executor may give any cache empty, and a build succeeds either way:
-a coordinator's workers, `vamos coordinator --local` and `--no-tool-caches` all do.
+a coordinator's workers without `--tool-caches`, `vamos coordinator --local` and `--no-tool-caches` all do.
 
 **Layout.** Caches live in `tool-caches/` inside `cache.Directory`, beneath `run.CacheDir`:
 
@@ -255,7 +257,7 @@ flowchart TD
     env{"request names the cache's<br/>environment?<br/>sched.Request.CacheEnvironments"}
     keep["the workspace's cache,<br/>tool-caches/&lt;workspace&gt;/&lt;label&gt;/<br/>&lt;owner&gt;-&lt;group&gt;-&lt;mapping&gt;-&lt;environment&gt;/data"]
     fail["the attempt fails"]
-    start -- "no: a worker,<br/>a local coordinator" --> temp
+    start -- "no: a worker without a root,<br/>a local coordinator" --> temp
     start -- yes --> clean
     clean -- yes --> temp
     clean -- no --> name
@@ -276,8 +278,51 @@ and the runner deletes them before it removes the container, so that their delet
 Concurrent attempts share one cache; caches grow until a prune, and so do the caches of environments no target uses
 any longer, such as those of a base that adds the project's source, one for each edit.
 
+A cache leaf whose `data` is missing, as an in-place delete stopped by a kill leaves it, is repaired:
+`data` is made under a `.tmp-` name inside the leaf and renamed into place with `renameat2`'s `RENAME_NOREPLACE`,
+so that two attempts repairing at once end with one, and one that the filesystem or kernel refuses
+gives that mount an empty directory of the attempt's own, recorded as given empty, and is logged.
+
 The runner checks each cache path where it resolves in the container, before the steps, before each `run()` step and
 after the last: see [run](../../internal/run/doc.go) and the tool cache reference's paths.
+
+### Workers' caches and cache epochs
+
+A worker started with `--tool-caches` keeps its caches beside its container store, in a root of its own,
+`worker-tool-caches/<sha256 of the graph root>/<cache epoch>/`, below which the layout is the standalone one;
+the graph root is made absolute, cleaned and its links resolved,
+so that a restart that spells it differently finds the same caches.
+A separate root, rather than a level of `tool-caches/`, keeps a worker and a standalone build that share a container
+store out of each other's way: a standalone prune never sees a worker's caches, nor a worker a standalone build's.
+
+The cache epoch ties a worker's caches to the coordinator's record store.
+`RecordStore.CacheEpoch` returns the generation with a random 128-bit ID made for it the first time it is asked for;
+`cache.Directory` keeps it in `epoch-<generation>/id`, published by renaming a flushed temporary directory
+and flushing the record directory, so that every handle and restart agrees on it,
+and every prune, by any release, moves the generation and so gives a new epoch, as a replaced store does.
+A damaged epoch, which a crash before its flush can leave, gives `cache.ErrNoCacheEpoch` until the next prune;
+removing its directory while the coordinator is stopped clears it without losing results.
+The coordinator puts the epoch on every assignment and registration it can,
+and an assignment that would cross `remote.MaxJSONBody` drops its request's cache environments first, then the epoch.
+
+The worker chooses each attempt's cache root, in memory, in the order the coordinator made the assignments,
+and makes every valid epoch it is given current.
+An attempt gets empty caches for a request that mounts caches without environments, an assignment without an epoch,
+or with one that is malformed or that the cleanup loop has reserved;
+an attempt given persistent caches pins its epoch until its processes, and every cgroup beneath its own, are gone.
+A cleanup loop sets aside, by renaming to `<root>.trash-*` beside the root, every epoch but the current one that
+nothing pins, deleting it in place, still reserved, if it can't be renamed,
+and deletes the trash outside the store's locks.
+A delete never follows a symbolic link nor crosses a mount, whose mount point it leaves, and so retries until it is
+gone; it leaves every directory alone where neither openat2 nor statx's mount IDs can tell a mount,
+as under a seccomp profile that refuses both, and logs so on every retry.
+The loop sets nothing aside while cgroups that an earlier run of the worker left still hold processes,
+which may have caches mounted, or while the worker's cgroups can't be listed.
+So a coordinator prune reaches every worker with its next assignment or registration,
+without the coordinator knowing which workers exist.
+
+A worker or coordinator from before epochs gives every cache empty when paired with one after:
+an older coordinator sends no epoch, and an older worker ignores it.
 
 ## Identities
 

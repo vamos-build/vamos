@@ -116,6 +116,7 @@ type options struct {
 	cacheRepo     string        // coordinator --cache-repository
 	pullThrough   []string      // coordinator --pull-through
 	capacity      int           // worker --capacity
+	toolCaches    bool          // worker --tool-caches
 	graphRoot     string        // attempt --graph-root
 	runRoot       string        // attempt --run-root
 }
@@ -486,6 +487,8 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		RunE:    handle(func(inv *invocation, args []string) error { return inv.worker() }),
 	}
 	workerCmd.Flags().IntVar(&opts.capacity, "capacity", opts.capacity, "how many attempts to run at once")
+	workerCmd.Flags().BoolVar(&opts.toolCaches, "tool-caches", false,
+		"keep each workspace's tool caches between attempts, which trusts every client of the coordinator")
 
 	// attempt runs one attempt as the subprocess that a worker starts: hidden, since only workers run it.
 	attemptCmd := &cobra.Command{
@@ -1097,6 +1100,7 @@ func (inv *invocation) worker() error {
 		Coordinator: inv.opts.coordinator,
 		Store:       options,
 		Capacity:    inv.opts.capacity,
+		ToolCaches:  inv.opts.toolCaches,
 		Log:         inv.stderr,
 		CgroupRoot:  inv.app.cgroups,
 		Meter:       tel.Meter,

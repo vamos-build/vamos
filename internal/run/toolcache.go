@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamos-build/vamos/internal/cache"
 	"github.com/vamos-build/vamos/internal/graph"
 	"github.com/vamos-build/vamos/internal/sched"
 
@@ -24,6 +25,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.podman.io/buildah/define"
 	"go.podman.io/storage"
+	"golang.org/x/sys/unix"
 )
 
 // toolCachesDir is the directory of the build cache that holds the workspaces' tool caches:
@@ -248,6 +250,24 @@ func (r *localRunner) openToolCaches(st *targetState, req sched.Request) error {
 			}
 			m.environment = env
 			m.dir, err = persistentToolCache(r.toolCacheRoot, req.Workspace, m, idMappingName(mappings))
+			if errors.Is(err, errRepairRefused) {
+				// A cache whose data couldn't be put back is given empty, rather than fail the attempt, and the
+				// target's output says so, as does the worker's log for a worker's attempt.
+				msg := fmt.Sprintf("tool cache %s: %v; giving it empty", c.Label, err)
+				if r.logf != nil {
+					r.logf("%s", msg)
+				}
+				out := io.Discard
+				if st.events != nil {
+					out = sched.StreamWriter{Out: st.events, Stream: cache.StreamStderr}
+				}
+				if st.log != nil { // recorded with the steps' output, so that a replay says it
+					out = st.log.Writer(cache.StreamStderr, out)
+				}
+				_, _ = out.Write([]byte("vamos: warning: " + msg + "\n"))
+				m.environment, m.empty = "", true
+				m.dir, err = tc.tempToolCache(r.store, st.builder.ContainerID, i, m)
+			}
 		} else {
 			m.empty = true
 			m.dir, err = tc.tempToolCache(r.store, st.builder.ContainerID, i, m)
@@ -287,7 +307,57 @@ func persistentToolCache(root, workspace string, m *toolCacheMount, mapping stri
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(leaf, "data"), nil
+	data := filepath.Join(leaf, "data")
+	if _, err := os.Lstat(data); errors.Is(err, os.ErrNotExist) {
+		if err := repairCacheData(leaf, m); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	return data, nil
+}
+
+// errRepairRefused says that a cache's missing data couldn't be put back, as on a filesystem or kernel that refuses
+// renameat2's RENAME_NOREPLACE, so that the attempt is given the cache empty.
+var errRepairRefused = errors.New("its data is missing and couldn't be put back")
+
+// renameNoReplace renames from to to, failing with EEXIST if to exists; tests replace it.
+var renameNoReplace = func(from, to string) error {
+	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+}
+
+// makeTempDir makes repairCacheData's temporary directory; tests replace it.
+var makeTempDir = os.MkdirTemp
+
+// repairHook, if set, runs before repairCacheData's rename; tests set it to order two repairs.
+var repairHook func()
+
+// repairCacheData puts back the data directory of the cache leaf, as a delete that a kill stopped can leave the leaf
+// without it: made in a temporary directory beside it and renamed into place without replacing one there, since a plain
+// rename would replace an empty data that another attempt, repairing it at once, has already opened; the loser uses the
+// winner's. Any other failure, such as a rename refused with EINVAL or ENOSYS where the flag or the call isn't
+// supported, or a leaf that can't be written, is errRepairRefused, naming its errno. The cache's own directory is never
+// removed, and the temporary one is removed on every path.
+func repairCacheData(leaf string, m *toolCacheMount) error {
+	tmp, err := makeTempDir(leaf, ".tmp-")
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRepairRefused, err)
+	}
+	defer os.RemoveAll(tmp)
+	made := filepath.Join(tmp, "data")
+	if err := makeCacheDir(made, m); err != nil {
+		return fmt.Errorf("%w: %w", errRepairRefused, err)
+	}
+	if repairHook != nil {
+		repairHook()
+	}
+	switch err := renameNoReplace(made, filepath.Join(leaf, "data")); {
+	case err == nil, errors.Is(err, unix.EEXIST):
+		return nil
+	default:
+		return fmt.Errorf("%w: %w", errRepairRefused, err)
+	}
 }
 
 // environmentName names the environment env, as Request.CacheEnvironments gives it, in a cache's directory: an image

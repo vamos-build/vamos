@@ -60,10 +60,10 @@
 
 ## 2. Workers keep tool caches behind `--tool-caches`
 
-- [ ] 2.1 Add `vamos worker --tool-caches` in `internal/cli/cli.go` and `worker.Config.ToolCaches`.
+- [x] 2.1 Add `vamos worker --tool-caches` in `internal/cli/cli.go` and `worker.Config.ToolCaches`.
       Verify with `vamos worker --help` listing it, and `docs/user/reference/cli/worker.md` describing it,
       including what turning it on trusts.
-- [ ] 2.2 In `run.Attempt`,
+- [x] 2.2 In `run.Attempt`,
       set the runner's `toolCacheRoot` to `AttemptInput.ToolCacheRoot`
       when it is set and the request's workspace passes `graph.CheckWorkspaceName`.
       Verify with a `run` test that a request with an invalid or empty workspace name gets empty caches,
@@ -77,7 +77,7 @@
       logs its errno and leaves no temporary directory, and a `run` test of two concurrent attempts,
       in separate processes, finding `data` missing, the first holding its empty `data` open,
       both ending in the directory of one inode, which a marker written by one shows to the other.
-- [ ] 2.3 In `Worker.work`, before `start`,
+- [x] 2.3 In `Worker.work`, before `start`,
       choose each request's `ToolCacheRoot` under `worker-tool-caches/<digest(graph root)>/` in memory by the rules of
       the design,
       and add the worker's cleanup loop, started by `Run`, with the graph root resolved in `Run` before registering,
@@ -130,7 +130,7 @@
       two workers, each with its own cgroup root, whose graph roots share a parent keeping apart,
       neither deleting the other's trash;
       and trash left by a killed delete removed on start.
-- [ ] 2.4 Add feature steps for a coordinator whose worker is started with arguments of its own,
+- [x] 2.4 Add feature steps for a coordinator whose worker is started with arguments of its own,
       and point the step that sends a graph request without a workspace name at a coordinator,
       extending its helper to capture the step's output while keeping its standalone scenario.
       Keep "A remote build gives every cache empty" with its worker started without `--tool-caches`,
@@ -146,7 +146,7 @@
       and run two distinct builds in each pairing of a new worker or coordinator with an old one, checking success,
       empty mounts and provenance.
       Verify with `go test ./internal/features -run 'TestRemote|TestToolCache'` passing with buildah.
-- [ ] 2.5 Update `docs/user/reference/build/tool-cache.md` (which executors keep caches, per-worker scope,
+- [x] 2.5 Update `docs/user/reference/build/tool-cache.md` (which executors keep caches, per-worker scope,
       the trust statement, and that a clean build joining another's attempt gets its result),
       `docs/design/storage.md` and `docs/design/remote-execution.md` (the worker's cache layout,
       epochs and mixed releases), and `internal/run/doc.go`, `internal/worker/doc.go`, `internal/cache/doc.go`.

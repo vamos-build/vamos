@@ -363,14 +363,15 @@ func TestRemote_CoordinatorThatCantBeUsedFails(t *testing.T) {
 	})
 }
 
-// TestRemote_AWorkerGivesEveryToolCacheEmpty specifies that a coordinator's workers give every tool cache empty, so
-// that a BUILD file that mounts caches builds the same on a coordinator, only slower.
+// TestRemote_AWorkerGivesEveryToolCacheEmpty specifies that a coordinator's worker started without --tool-caches gives
+// every tool cache empty, and so does one paired with a coordinator from before workers kept caches, so that a BUILD
+// file that mounts caches builds the same on a coordinator, only slower.
 func TestRemote_AWorkerGivesEveryToolCacheEmpty(t *testing.T) {
 	parallelRule(t)
 	t.Run("A remote build gives every cache empty", func(t *testing.T) {
 		w := newBuildingWorld(t)
 		w.GivenARegistry()
-		w.GivenACoordinatorWithAWorker()
+		w.GivenACoordinatorWithAWorker() // started without --tool-caches, as a worker from before it is
 		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.shop")`})
 		w.GivenAProjectThatPullsBusybox()
 		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
@@ -383,5 +384,25 @@ func TestRemote_AWorkerGivesEveryToolCacheEmpty(t *testing.T) {
 		w.ThenTheCoordinatorWasGivenTheBuild()
 		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
 		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.ThenTheCoordinatorsResultsRecordTheToolCaches(toolCacheUses{"//:tool": {empty: true}})
 	})
+
+	t.Run("A worker paired with a coordinator from before workers kept caches gives every cache empty",
+		func(t *testing.T) {
+			w := newBuildingWorld(t)
+			w.GivenARegistry()
+			w.GivenACoordinatorFromBeforeCacheEpochsWithAWorkerStartedWith("--tool-caches")
+			w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.shop")`})
+			w.GivenAProjectThatPullsBusybox()
+			w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+			w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+			w.ThenItSucceeds()
+			w.ThenTheTargetsWere(statuses{task("probe"): ran})
+			w.ThenTheStepsObserved(observations{"listing": ""})
+			w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+			w.ThenItSucceeds()
+			w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+			w.ThenTheStepsObserved(observations{"listing": ""})
+			w.ThenTheCoordinatorsResultsRecordTheToolCaches(toolCacheUses{"//:tool": {empty: true}})
+		})
 }
