@@ -5,8 +5,6 @@ description: "How Vamos is built, tested, packaged and distributed, and the desi
 
 This document describes how Vamos is built, tested, packaged, and distributed: the multi-architecture release pipeline,
 binary portability and glibc requirements, packaging decisions, and the installation script design.
-Operational instructions for triggering a release are in the
-[contributor guide](../../.agents/kb/remote-environment.md#releases).
 
 A release publishes the multi-architecture container image `ghcr.io/vamos-build/vamos`
 as an OCI index supporting `linux/amd64` and `linux/arm64`,

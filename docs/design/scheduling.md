@@ -215,7 +215,7 @@ attempts finish and record their results, after which the job fails as expired.
 Explicit `Cancel`, by contrast, cancels the job's context immediately and detaches it from all running attempts.
 In the local executor, no demand grace period is configured, so jobs never expire from being unwatched.
 (How a coordinator configures grace periods, sweeps expired jobs, and cancels un-demanded queued attempts is
-described in [Remote execution](remote-execution.md#scheduling-demand-and-pruning).)
+described in [Remote execution](remote-execution.md#queueing-fairness-and-demand).)
 
 ### Cancellation
 
