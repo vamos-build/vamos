@@ -28,8 +28,13 @@ for (const pre of document.querySelectorAll<HTMLPreElement>(".sl-markdown-conten
   button.title = "Expand diagram";
   button.innerHTML = icon("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5");
   button.addEventListener("click", () => open(pre));
-  // The button is the way in for a keyboard; a click anywhere on the diagram also opens it.
-  pre.addEventListener("click", () => open(pre));
+  // The button is the way in for a keyboard; a click anywhere on the diagram also opens it,
+  // unless the click follows a link in the diagram or ends a drag that selected some of its text.
+  pre.addEventListener("click", (event) => {
+    if ((event.target as Element).closest("a")) return;
+    if (!document.getSelection()?.isCollapsed) return;
+    open(pre);
+  });
   wrapper.append(pre, button);
 }
 
@@ -78,7 +83,6 @@ function createView() {
     else if (action === "fit") fit();
     else if (action === "close") dialog.close();
   });
-  dialog.addEventListener("close", () => canvas.replaceChildren());
   dialog.addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const pan = 60;
@@ -135,6 +139,13 @@ function createView() {
   };
   viewport.addEventListener("pointerup", release);
   viewport.addEventListener("pointercancel", release);
+  viewport.addEventListener("lostpointercapture", release);
+  // Closing while a pointer is down, by Esc or a second finger on the close button, sends no pointerup to the viewport.
+  dialog.addEventListener("close", () => {
+    canvas.replaceChildren();
+    pointers.clear();
+    viewport.classList.remove("vamos-diagram-dragging");
+  });
 
   return { dialog, viewport, canvas };
 }

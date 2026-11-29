@@ -67,7 +67,7 @@ so the executor never needs access to the project workspace.
 ## Target kinds and outputs
 
 The [fundamentals](../user/fundamentals.md) introduce four core rules: `glob`, `pull`, `layer`, and `task`.
-Together with [`image_index`](../user/reference/build/image-index.md) for multi-platform images,
+Together with [`index`](../user/reference/build/image-index.md) for multi-platform images,
 each maps to a node kind in the graph, split between load and run according to where its artifact is produced:
 
 ```mermaid
@@ -80,7 +80,7 @@ flowchart LR
         layer["layer"] --> img2[("<i>container store</i><hr/>built image")]
         task["task"] --> tree[("<i>content store</i><hr/>output tree")]
         task -. "container discarded" .-> gone(("∅"))
-        index["image_index"] --> idx[("<i>container store</i><hr/>image index")]
+        index["index"] --> idx[("<i>container store</i><hr/>image index")]
     end
     loadk ~~~ runk
 ```
@@ -91,7 +91,7 @@ flowchart LR
 - A **`layer`** builds a container filesystem layer and saves the resulting image in the container store.
 - A **`task`** runs commands in an ephemeral container, discards the container when done,
   and stores only the selected output files as a tree in the content store.
-- An **`image_index`** combines multiple platform-specific images into a multi-platform OCI index.
+- An **`index`** combines multiple platform-specific images into a multi-platform OCI index.
 
 How these artifacts are named, validated, and cached is detailed in [Storage and identity](storage.md).
 

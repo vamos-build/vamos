@@ -47,7 +47,7 @@ In a local build, the executor offers the host's own platform, so the host platf
 
 ### Multi-platform indexes and single-image destinations
 
-How an `image_index` target evaluates depends on the command:
+How an `index` target evaluates depends on the command:
 
 - `build`, `push`, and `publish` build and preserve the full multi-platform index.
 - `load` and `save` select a single platform manifest before evaluating dependencies,
