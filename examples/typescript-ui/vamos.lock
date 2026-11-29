@@ -3,7 +3,7 @@
   "pulls": {
     "docker.io/library/nginx:alpine": {
       "tag": "alpine",
-      "digest": "sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7"
+      "digest": "sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
     },
     "docker.io/library/node:26-alpine": {
       "tag": "26.13.1-alpine",
