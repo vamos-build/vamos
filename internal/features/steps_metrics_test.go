@@ -550,8 +550,8 @@ func (w *world) GivenTheWorkerRunningAStepIsStoppedOnceItReachesTheBarrier() {
 	})
 }
 
-// ThenTheReferenceListsTheScrapedMetrics checks that the first column of the table under the heading "Metrics" of the
-// document at path lists exactly the metrics, named vamos_ or http_server_, that the last scrape declares, but for
+// ThenTheReferenceListsTheScrapedMetrics checks that the coordinator metrics list under the heading "Metrics" of the
+// document at path lists exactly the metrics, named vamos_ or http_server_, that the last scrape declares, except for
 // unscraped, which it lists though the scrape needn't.
 func (w *world) ThenTheReferenceListsTheScrapedMetrics(path string, unscraped ...string) {
 	w.t.Helper()
@@ -564,10 +564,15 @@ func (w *world) ThenTheReferenceListsTheScrapedMetrics(path string, unscraped ..
 		w.t.Fatalf("%s has no Metrics section", path)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
+	if _, coord, ok := strings.Cut(section, "\n### Coordinator metrics\n"); ok {
+		section, _, _ = strings.Cut(coord, "\n### ")
+	}
 	listed := map[string]bool{}
 	for line := range strings.SplitSeq(section, "\n") {
-		if cells := strings.Split(line, "|"); len(cells) > 2 && strings.HasPrefix(strings.TrimSpace(cells[1]), "`") {
-			listed[strings.Trim(strings.TrimSpace(cells[1]), "`")] = true
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "- **`"); ok {
+			if name, _, ok := strings.Cut(rest, "`**"); ok {
+				listed[name] = true
+			}
 		}
 	}
 	scraped := map[string]bool{}

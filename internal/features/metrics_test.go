@@ -385,10 +385,10 @@ func TestMetrics_FlushedOnShutdown(t *testing.T) {
 	})
 }
 
-// TestMetrics_TheReferenceListsEveryMetric checks that the table of metrics in docs/design/observability.md lists
-// exactly the Vamos and HTTP metrics a coordinator's Prometheus scrape shows once it has run a build, each exported
-// from zero, or recorded by the build, but for the peak memory of attempts, which a worker reports only where its
-// cgroup has the memory controller, as this machine's may not.
+// TestMetrics_TheReferenceListsEveryMetric checks that the coordinator metrics list in docs/design/observability.md
+// lists exactly the Vamos and HTTP metrics a coordinator's Prometheus scrape shows once it has run a build, each
+// exported from zero, or recorded by the build, except for the peak memory of attempts, which a worker reports only
+// where its cgroup has the memory controller, as this machine's may not.
 func TestMetrics_TheReferenceListsEveryMetric(t *testing.T) {
 	parallelRule(t)
 	t.Run("The reference lists what a scrape shows", func(t *testing.T) {
