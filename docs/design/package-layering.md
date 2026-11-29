@@ -1,21 +1,21 @@
 ---
 title: "Package layering and dependencies"
-description: "The internal package hierarchy, the import rules and how they are checked, and how to add a step to the build language."
+description: "The internal Go package hierarchy, enforced import boundaries, and how to add a step to the build language."
 ---
 
-This document describes the internal package hierarchy of Vamos: import dependency rules,
-boundary isolation rationale, architectural verification, and the procedure for extending
-the build language with new steps.
-
-For the system-level phases and execution topologies, see [Architecture](architecture.md).
+This document maps the components covered in the preceding design pages onto Vamos's internal Go packages:
+the permitted import hierarchy, the boundary rules enforced by tests, and the four-package pipeline for extending
+the build language.
 
 ## Package dependencies
 
-Package import rules enforce strict architectural layering across the codebase.
-The following diagram shows the permitted import dependencies among Vamos packages, omitting transitive edges.
-Import edges to `cache` and `tracing` are omitted from the diagram for clarity.
-Neither package is imported everywhere: `TestImportRules` limits `fileset` to `[cache]`
-and `graph` to `[fileset, cache]`, so neither of those may import `tracing`.
+Strict package import rules isolate heavy runtime dependencies (such as buildah, container storage, Starlark, and
+the OpenTelemetry SDK) to the subsystems that actually require them.
+
+The following diagram shows permitted direct dependencies among internal packages, omitting transitive edges as well
+as edges to the foundational `cache` and `tracing` packages for clarity.
+Neither foundational package is imported everywhere: `TestImportRules` restricts `fileset` to `[cache]` and `graph`
+to `[fileset, cache]`, so neither may import `tracing`.
 
 ```mermaid
 flowchart TB
@@ -60,34 +60,26 @@ flowchart TB
 
 ## Architectural boundaries and verification
 
-Package boundaries are verified by unit tests: [TestImportRules](../../internal/deps_test.go) fails
-if any package introduces an unauthorized direct or transitive dependency.
-These constraints isolate heavy runtime dependencies to the packages that require them.
-The boundary rules enforced by the test suite are:
+Import rules are enforced automatically by [TestImportRules](../../internal/deps_test.go), which fails if any package
+introduces an unauthorized direct or transitive dependency:
 
 | Boundary | Rationale |
 | --- | --- |
-| `load` imports neither `buildah`, container storage, `run`, nor `finish` | Target loading can execute on lightweight hosts where buildah is unavailable |
-| `run` and `worker` import neither Starlark, `load`, nor `finish`, and `worker` must not import `cli` | Executors require only the serialized graph and content addresses; workers do not depend on the CLI |
-| `api`, `sched`, `remote`, and `coord` import neither `buildah`, container storage, nor Starlark | Coordinators and client stubs coordinate execution without runtime image tools |
-| `finish` imports neither `buildah`, container storage, `load`, nor `run` | Artifact delivery reads completed results, not in-memory loader or executor state |
-| `cache` and `tracing` import no other internal packages | Foundational utilities must remain dependency-free |
-| `telemetry` imports only `tracing` of Vamos's packages, and neither `buildah`, container storage, nor Starlark | It turns spans into OpenTelemetry's and needs nothing of a build |
-| `sched`, `api`, and `tracing` import no OpenTelemetry module, nor `telemetry`; `remote` does not import OpenTelemetry's SDK | OpenTelemetry's SDK stays in `telemetry`, so the executor contract and the local executor carry none of it |
+| `load` imports neither `buildah`, container storage, `run`, nor `finish` | Target loading can run on lightweight hosts where buildah is unavailable |
+| `run` and `worker` import neither Starlark, `load`, nor `finish`, and `worker` does not import `cli` | Executors operate solely on serialized graphs and content addresses; workers stay independent of the CLI |
+| `api`, `sched`, `remote`, and `coord` import neither `buildah`, container storage, nor Starlark | Protocols, scheduling, and coordination stay decoupled from container runtimes and BUILD evaluation |
+| `finish` imports neither `buildah`, container storage, `load`, nor `run` | Delivery consumes completed results rather than loader or executor internals |
+| `cache` and `tracing` import no other internal packages | Foundational utilities remain dependency-free |
+| `telemetry` imports only `tracing` of Vamos's packages, and neither `buildah`, container storage, nor Starlark | Telemetry translates stored spans into OpenTelemetry without depending on build execution |
+| `sched`, `api`, and `tracing` import neither OpenTelemetry nor `telemetry`; `remote` does not import the OpenTelemetry SDK | OpenTelemetry's SDK stays isolated in `telemetry`, keeping the executor contract and local executor free of it |
 
-The root entry point [main.go](../../main.go) handles process re-execution initialization,
-CLI command dispatch, and root error reporting.
-All subsystem implementation resides under `internal/`.
-Sample modules under [examples/](../../examples/) are separate test workspaces
-and not part of the internal package graph.
+The root entry point [main.go](../../main.go) handles process re-execution initialization, CLI dispatch, and root
+error reporting; all subsystem implementation lives under `internal/`.
+Sample modules under [examples/](../../examples/) are independent test workspaces outside the internal package graph.
 
 ## Extending the build language
 
-Adding a build step requires coordinated updates across four packages, reflecting the full pipeline from
-language evaluation to execution.
-
-The following diagram shows the sequence of packages modified when adding a build step,
-along with the compatibility version updated in each.
+Adding a build step spans four packages, following the pipeline from Starlark evaluation to buildah execution:
 
 ```mermaid
 flowchart LR
@@ -98,10 +90,9 @@ flowchart LR
     sched -. "sched.ActionVersion" .- av(["cache compatibility"])
 ```
 
-Compatibility across versions is guarded by two independent version identifiers:
+Two independent version numbers guard compatibility across upgrades:
 
-- `graph.Version` increments when the serialized representation or validation of a graph changes.
-  An executor verifies this version to ensure it does not misinterpret a graph submitted by a newer client.
-- `sched.ActionVersion` increments when cache key computation or execution semantics change.
-  Updating this version invalidates obsolete cached results, preventing older build outputs from being reused
-  under altered step behavior.
+- `graph.Version` increments when the serialized graph format or validation rules change, preventing an executor from
+  misinterpreting a graph produced by a newer client.
+- `sched.ActionVersion` increments when action key inputs or step execution semantics change, invalidating stale
+  cached results so old outputs are not reused under new behavior.

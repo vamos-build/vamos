@@ -2,9 +2,9 @@
 
 The design is explained, with diagrams, across three design documents:
 [docs/design/architecture.md](../../docs/design/architecture.md)
-for the load/run/finish phases and execution topologies,
+for the load/run/finish phases, target kinds and client/executor boundary,
 [docs/design/execution-protocol.md](../../docs/design/execution-protocol.md)
-for the client/executor boundary and jobs,
+for the `api.Executor` contract and jobs,
 and [docs/design/package-layering.md](../../docs/design/package-layering.md)
 for package dependencies and new steps.
 This file says what to check when changing them.

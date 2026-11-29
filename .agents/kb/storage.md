@@ -1,7 +1,9 @@
 # Storage, identity and reuse
 
 The design is explained, with diagrams, in [docs/design/storage.md](../../docs/design/storage.md):
-the three stores, the identities, action keys, image naming and locations, pins and tags, epochs and pruning.
+the three stores, identities, action keys, image naming, pins and tags, target history, tool caches and local pruning.
+Worker tool caches, cache epochs and generation-fenced pruning are in
+[docs/design/remote-execution.md](../../docs/design/remote-execution.md).
 This file says what to review when changing it and which tests hold it.
 
 ## Where to look

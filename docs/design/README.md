@@ -5,11 +5,11 @@ description: "How Vamos is structured, the boundaries between its components and
 
 Vamos evaluates Starlark `BUILD` files on the client to produce a dependency graph,
 executes that graph using the buildah library on an executor,
-and delivers the results to the destinations the command names.
+and pushes images or writes files.
 The executor runs either locally within the client process or remotely as a coordinator distributing actions to workers.
 
 This diagram follows a build through its three phases: load, build and finish.
-It shows two of the ways a build can finish: push to a registry, or save files locally.
+It shows two of the ways a build can finish: push to a registry, or write files locally.
 Vamos can also save an image archive and load into Docker.
 
 ```mermaid
@@ -50,7 +50,7 @@ sequenceDiagram
       exec-->>-client: Outcome
    end
    rect rgba(127, 127, 127, 0.1)
-      Note over client, registry: Finish: Write generated files locally
+      Note over client, registry: Finish: Save generated files locally
       client->>storage: Read files
       activate client
       client->>disk: Write files
@@ -60,34 +60,45 @@ sequenceDiagram
 
 ## Reading order
 
-The design documents build progressively on one another:
+The design documents build progressively from top to bottom.
+The core pages describe single-machine execution first, without distributed or telemetry details;
+remote execution and observability each layer on top in a dedicated page.
+
+### Core build model
 
 1. [Architecture](architecture.md): Start here.
-   Introduces the three execution phases (load, run, finish), the client and executor components,
-   and the progression of target identity across phases.
-2. [Client/executor protocol](execution-protocol.md):
-   Details the API boundary between clients and executors, job submission lifecycles,
-   event streams, and specialized push, publication, and export jobs.
-3. [Package layering](package-layering.md):
-   Documents the internal Go package dependency hierarchy, architectural boundary rules,
+   Introduces the three phases (load, run, finish), the four target kinds, target identity across phases,
+   and the client/executor boundary.
+2. [Storage and identity](storage.md):
+   Explains the three storage layers, action keys, image identity, lockfile pins, target history, tool caches,
+   and local pruning.
+3. [Container builds and delivery](container-builds.md):
+   Covers lazy loading and source snapshots, platforms and emulation,
+   and delivering images and task outputs to Docker, archives, registries, and directories.
+4. [Client/executor protocol](execution-protocol.md):
+   Defines the `api.Executor` boundary contract, job types, and the end-to-end local build sequence.
+5. [Scheduling and concurrency](scheduling.md):
+   Details graph traversal, attempt sharing across concurrent jobs, job lifecycles and cancellation,
+   and callback concurrency rules.
+
+### Scaling out and operating
+
+1. [Remote execution](remote-execution.md):
+   Layers distributed coordinator and worker execution onto the core model:
+   the shared cache registry and pull-through proxy, every behavioral difference from local execution,
+   HTTP transport and recovery, worker leases and monotonic fencing, worker tool caches and cache epochs,
+   crash journaling, and Kubernetes deployment.
+2. [Observability](observability.md):
+   Covers both built-in build traces (`--trace`, stored job manifests, attempt traces, and clock alignment)
+   and coordinator OpenTelemetry export (hook points, derived IDs, sampling, links, and metrics).
+
+### Codebase and distribution
+
+1. [Package layering](package-layering.md):
+   Maps the internal Go package hierarchy, enforced import boundaries,
    and the pipeline for extending the build language.
-4. [Scheduling and concurrency](scheduling.md):
-   Explains how the scheduler traverses target dependency graphs, deduplicates in-flight execution attempts,
-   streams events to clients, and coordinates concurrency locks.
-5. [Storage and identity](storage.md):
-   Details the three storage layers, artifact identity calculations, action keys,
-   lockfile pin resolution, and cache eviction.
-6. [Container builds and delivery](container-builds.md):
-   Covers target execution lifecycles, execution platform selection, foreign architecture emulation,
-   and delivering build artifacts to registries, Docker daemons, or filesystem directories.
-7. [Remote execution](remote-execution.md):
-   Describes distributed builds across coordinator and worker pools, HTTP transport,
-   attempt leasing and worker fencing, and Kubernetes deployment.
-8. [Observability](observability.md):
-   Explains how a coordinator exports each job's trace over OpenTelemetry, from the spans it stores,
-   how IDs are derived, sampling, links, and what isn't exported.
-9. [Releases](releases.md):
-   Documents the multi-platform build pipeline, packaging invariants, glibc portability requirements,
+2. [Releases](releases.md):
+   Documents the multi-architecture release pipeline, glibc portability requirements,
    and the installer script.
 
 ## Documentation ownership

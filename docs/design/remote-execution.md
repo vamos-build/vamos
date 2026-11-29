@@ -1,22 +1,49 @@
 ---
 title: "Remote execution"
-description: "Coordinator and workers: their protocols, attempt leasing and worker fencing, crash recovery and Kubernetes deployment."
+description: "Coordinator and workers, how remote execution extends the local model, HTTP transport, leases, worker tool caches, crash recovery and Kubernetes."
 ---
 
-This document describes remote execution in Vamos: the distributed topology of coordinator and workers,
-communication protocols, attempt leasing and worker fencing, crash recovery, and Kubernetes deployment.
+This document describes how Vamos scales beyond a single machine by replacing the in-process local executor with a
+remote coordinator and a pool of worker nodes.
+It builds directly on the core single-machine model described in the earlier design pages, collecting every
+distributed mechanism and every behavioral difference from local execution in one place.
 Instructions for launching the local development environment are in the
 [contributor guide](../../.agents/kb/remote-environment.md).
 
+## Plugging into the architecture
+
+Remote execution leaves the client/executor contract and scheduling engine unchanged.
+When started with `--coordinator`, `cli` swaps `run.Local` for `remote.Client`, an HTTP implementation of
+`api.Executor` and `cache.ContentStore`.
+On the server side, `coord.Coordinator` runs the same `sched.Scheduler` engine as the local executor, substituting
+a worker pool (`coord.pool`) as `sched.Runner` and a registry-backed `coord.checker` as `sched.Checker`.
+
+```mermaid
+flowchart LR
+    cli["cli"] -- "--coordinator" --> rclient["remote.Client<br/>HTTP stub"]
+
+    subgraph coordinator["vamos coordinator"]
+        server["remote.Server"]
+        coord["coord.Coordinator<br/>api.Executor"]
+        csched["sched"]
+        pool["coord.pool<br/>sched.Runner"]
+    end
+
+    subgraph workers["vamos worker × N"]
+        worker["worker.Worker"]
+        attempt["run.Attempt<br/>subprocess"]
+    end
+
+    rclient -- "HTTP" --> server
+    server --> coord --> csched --> pool
+    pool -- "assignments over HTTP" --> worker
+    worker --> attempt
+```
+
 ## Distributed topology
 
-Remote execution offloads target execution from developer workstations to a coordinator service and worker pool
-sharing a central cache registry and pull-through caching proxy.
-The client-side interface remains identical: clients interact with the coordinator through `api.Executor`,
-just as they would with a local in-process executor.
-
-The following diagram shows the network topology and interactions between client, coordinator, workers,
-and registries.
+A remote deployment consists of a coordinator, one or more workers, a shared cache registry for built layers,
+and one or more pull-through caching proxies for upstream base images:
 
 ```mermaid
 flowchart LR
@@ -42,34 +69,133 @@ flowchart LR
     w1 & w2 -- "push, publish" --> dest
 ```
 
-The distributed topology assigns specific responsibilities to each component:
-
 | Component | Architecture role |
 | --- | --- |
-| Coordinator | The `vamos coordinator` service, combining [coord](../../internal/coord/doc.go) and [remote](../../internal/remote/doc.go). It schedules submitted graphs across workers, manages shared record and content stores, and validates cache hits against the cache registry. It does not mount container storage or execute actions directly. |
-| Worker | The `vamos worker` daemon from [worker](../../internal/worker/doc.go). It executes assigned attempts in isolated subprocesses, pushes built layers to the cache registry, and pulls base images through the pull-through cache proxy. |
-| Cache registry | A standard OCI registry holding built layers tagged as `<repository>:<image ID>`. Catalog tag deletion is enabled to support cache pruning. |
-| Pull-through cache | A read-only caching proxy mirroring upstream registries (such as Docker Hub) to prevent upstream rate limits. Upstream credentials reside on the proxy. |
+| Coordinator | The `vamos coordinator` service, combining [coord](../../internal/coord/doc.go) and [remote](../../internal/remote/doc.go). Schedules graphs across workers, owns the shared content and record stores, and validates cache hits against the cache registry. Never mounts container storage or executes actions directly. |
+| Worker | The `vamos worker` daemon from [worker](../../internal/worker/doc.go). Executes assigned attempts in isolated subprocesses, pushes built layers to the cache registry, pulls bases through the pull-through proxy, and runs destination pushes and publications. |
+| Cache registry | A standard CNCF Distribution OCI registry holding built layers tagged as `<repository>:<image ID>`, with tag deletion enabled for pruning. |
+| Pull-through cache | A read-only caching proxy mirroring upstream registries (such as Docker Hub) to avoid upstream rate limits; upstream credentials live on the proxy. |
 
-Registries are standard CNCF Distribution instances with no proprietary extensions.
-The coordinator process never contacts external destination registries directly:
-pushes and publications execute on worker nodes using the workers' local credentials.
+Registries require no proprietary extensions.
+The coordinator never contacts external destination registries: pushes and publications run on workers using worker
+credentials, while the coordinator contacts only the shared cache registry (to verify cache hits and delete tags on
+prune).
+The coordinator advertises registry access mappings in `api.Capabilities.Registries`, using `registries.conf`
+prefix patterns so clients know where to read completed images.
+Commands that resolve upstream tags directly, such as `vamos update` and pin recording, contact upstream registries
+rather than pull-through proxies.
 
-The coordinator advertises registry access configurations in `api.Capabilities.Registries`.
-This configuration maps repository prefixes matching `registries.conf` patterns,
-instructing clients where to read completed image outputs.
-CLI operations such as `vamos update` and pin recording query upstream registries directly
-rather than through caching proxies.
+Authentication is not yet implemented; every HTTP handler routes through `remote.Server.Middleware`, where future
+authentication will attach.
+Deploy coordinators and registries strictly inside trusted private networks.
 
-Authentication is not yet implemented; all HTTP endpoints route through `remote.Server.Middleware`
-where future authentication layers will reside.
-Coordinators and registries must be deployed exclusively within trusted private networks.
+## How remote execution differs from local
 
-## The remote communication package
+Most core mechanics (target graphs, action keys, target history, attempt sharing, two-phase publications) work the
+same way remotely as locally.
+The subsections below collect every way remote execution extends or differs from the single-machine model.
 
-The internal `remote` package implements client and server adapters for the executor protocol.
+### Image locations and delivery
 
-The following class diagram shows the interfaces, HTTP handlers, and clients in the `remote` package.
+In a local build, built images live in the single local container store and reach the client through an export job
+into the content store.
+In a remote build, images move through registries instead:
+
+```mermaid
+flowchart LR
+    result["ActionResult<br/>Image: sha256:config…"] --> l1["the container store's name,<br/>locally"]
+    result --> l2["a pulled base's registry<br/>reference by digest"]
+    result --> l3["…at the pull-through cache, where<br/>the coordinator maps its registry to one"]
+    result --> l4["a layer built on a worker:<br/>cache repository tagged by image ID"]
+```
+
+- **Publishing built layers**: A worker pushes every built layer to the shared cache registry under
+  `<cache-repository>:<image ID>` before reporting completion.
+  When another worker needs an input image that is not in its local container store, it pulls from the registry
+  locations recorded in `ActionResult.Locations`.
+- **Cache checking**: The coordinator's `Checker` validates built-layer hits against the cache registry.
+  For resolved pulls, it checks only that an image ID and platform are recorded, without querying upstream
+  registries—workers fetch missing base layers on demand through the pull-through cache proxy.
+- **Client delivery (`finish`)**: A coordinator never runs export jobs into the content store.
+  For `load`, `save`, or `--push-from=client`, the client finish phase reads images directly from the registry
+  locations reported in `api.Result` (assembling indexes from their members' locations).
+  Finish matches intermediate image prefixes against `api.Capabilities.Registries`: if a policy marks an intermediate
+  registry insecure, finish enables `DockerInsecureSkipTLSVerify` (allowing plain HTTP or untrusted TLS) for reading
+  source artifacts while still applying `--tls-verify` to final destinations.
+- **Secrets**: Plaintext secret values are never serialized over the network, so passing `--secret` is refused when
+  using `--coordinator`.
+
+### Platforms and emulation
+
+- **Default execution platform**: Coordinators should configure `--default-exec-platform` so clients connecting from
+  different host architectures select the same `EXEC_PLATFORM` and share action keys for architecture-independent
+  tasks.
+- **Native worker dispatch**: A coordinator advertises all platforms configured with `--offer` or served by
+  registered workers.
+  Command-running actions for native platforms run natively on matching workers rather than on the execution platform.
+- **Emulation opt-in**: On a coordinator, `sched.Options.OptIn` requires explicit client permission via `--emulate`
+  (`api.GraphRequest.Emulate`) before starting an emulated attempt.
+- **Emulator discovery**: Workers inspect `/proc/sys/fs/binfmt_misc` at startup solely to report which foreign
+  architectures their host kernel can emulate when registering with the coordinator.
+
+### Scheduling, demand, and pruning
+
+- **Parallel dispatch**: Unlike the local executor (`Bound = 1`), a coordinator configures a higher `sched.Options.Bound`
+  to keep its worker pool busy, sending `sched.Request` and receiving `sched.Report` as JSON over HTTP.
+- **Demand grace period and sweeping**: Coordinators configure a demand grace period and run a periodic `Jobs.Sweep`
+  loop that withdraws unwatched builds after the grace period and evicts finished jobs after their retention window.
+  While an attempt waits in the worker pool queue, the pool polls `sched.Demanded` and `sched.Permitted` on each
+  heartbeat interval, cancelling queued work if all attached jobs disconnected or if emulation is no longer permitted
+  by any attached job.
+
+### Generation-fenced pruning
+
+Local pruning excludes concurrent builds with a host kernel `flock`
+(see [Storage and identity](storage.md#pruning-and-local-locking)).
+Because a coordinator cannot hold file locks across remote clients, it coordinates pruning using
+**generation fencing**:
+
+- `RecordStore.Generation` holds a monotonically increasing counter incremented on every prune.
+- The coordinator advertises `Generation() + 1` in `api.Capabilities` (0 disables generation checks).
+- Clients read the generation before capturing sources and include it in `Submit`.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant Co as Coordinator
+    participant Cs as Content store
+    participant Rs as Record store
+    participant Reg as Cache registry
+
+    C->>Co: Capabilities
+    Co-->>C: Generation g
+    C->>Cs: capture sources
+    C->>Co: Submit(graph, Generation g)
+    Note over Co: checked once admitted,<br/>when no prune can start
+
+    Note over Co: Prune, refused while any job is open<br/>or any attempt may be live
+    Co->>Cs: ClearContent
+    Co->>Rs: ClearResults, generation advances
+    Co->>Reg: delete every tag of the cache repository
+    C->>Co: Submit(graph, Generation g)
+    Co-->>C: refused: run the command again
+```
+
+Pruning refuses to run while any job is open or attempts from ended jobs may still be settling (`api.ErrSettling`),
+and executes in strict order:
+
+1. **Clear content blobs before records**: Clearing records advances the generation counter, so any client admitted
+   under the new generation uploads sources into a content store that is no longer being wiped.
+2. **Delete cache registry tags last**: If tag deletion fails partway through, leftover tags are unreferenced orphans
+   that cause no cache collisions.
+3. **Preserve pulls and proxies**: Tag records, target history within retention, and pull-through caches stay intact.
+
+Any worker report arriving for an attempt started under an earlier generation is rejected.
+
+## HTTP transport and connection recovery
+
+The [remote](../../internal/remote/doc.go) package implements HTTP clients and servers for both the client/coordinator
+API and the coordinator/worker API:
 
 ```mermaid
 classDiagram
@@ -117,17 +243,14 @@ classDiagram
     Assignment o-- PushWork
 ```
 
-Data transfer adheres to strict serialization formats:
+Wire formats follow strict rules:
 
-- Protocol metadata serializes as JSON matching `api` structures.
-- Blobs stream as raw HTTP request bodies, verified by sha256 checksums on both read and write.
-  This verification distinguishes transmission corruption from missing objects.
-- Subsystem sentinel errors are encoded as structured error codes, ensuring `errors.Is` matches correctly on clients.
+- Protocol metadata encodes as JSON matching `api` and `sched` structures.
+- Content blobs stream as raw HTTP bodies, verified by sha256 on both upload and download so transport corruption is
+  distinguished from missing objects.
+- Sentinel errors serialize as structured error codes so `errors.Is` works identically on remote clients.
 
-### Recovering from disconnected connections
-
-The following sequence diagram shows how `remote.Client` resumes watch subscriptions
-and recovers from transient connection drops.
+### Recovering from dropped connections
 
 ```mermaid
 sequenceDiagram
@@ -153,26 +276,18 @@ sequenceDiagram
     end
 ```
 
-Communication is designed for network fault tolerance:
-
-- Submissions (both `Submit` and `Prune`) include a client-generated UUID.
-  If an acknowledgement is lost, resubmitting with the same UUID returns the existing job handle
-  without duplicating execution.
-- Submissions record the coordinator instance ID;
-  a failover coordinator with a different instance ID rejects the retry, preventing ambiguous execution states.
-- Idempotent inspection and cancellation operations (`Cancel`, `Release`, and `Result`) operate on an existing `JobID`
-  and retry transport failures automatically.
-- Blob downloads resume from byte offsets if connections drop during transfer.
+- Every `Submit` and `Prune` carries a client-generated UUID and the coordinator's instance ID.
+  Retrying after a lost acknowledgement returns the existing job handle without duplicating work; a different
+  coordinator instance rejects the retry to avoid ambiguous state.
+- Idempotent operations (`Cancel`, `Release`, `Result`) operate on a `JobID` and automatically retry transport errors.
+- Blob downloads resume from byte offsets after connection drops.
 
 ## Workers and attempt execution
 
-Workers register their platform architecture, runtime version, concurrency capacity, and supported emulators,
-then poll for assignments via long-polling HTTP requests.
-Each assigned action executes in a dedicated subprocess of the worker binary within an isolated cgroup,
-guaranteeing that process termination catches background processes spawned by build commands.
-
-The following sequence diagram shows the worker lifecycle: registration, assignment polling, lease renewals,
-attempt execution, and report delivery.
+Workers register their platform, runtime version, slot capacity, and supported emulators, then long-poll
+`NextAssignment` over HTTP.
+Each assigned attempt executes in a dedicated subprocess of the `vamos` binary inside its own cgroup,
+ensuring cleanup terminates every background child process a build command may have spawned.
 
 ```mermaid
 sequenceDiagram
@@ -192,7 +307,7 @@ sequenceDiagram
             P-->>W: lines
             W->>Co: Events, in batches
         and leases
-            W->>Co: Heartbeat, carrying clock offset
+            W->>Co: Heartbeat
             Co-->>W: renewed, or kill
         end
         P->>Reg: push built layer by image ID
@@ -203,66 +318,45 @@ sequenceDiagram
     end
 ```
 
-Execution timing enforces strict ordering:
+- A worker spawns the attempt subprocess only after its initial lease renewal succeeds, compensating for dispatch
+  latency.
+- Subprocess output and spans flow through bounded in-memory buffers so a slow coordinator applies backpressure
+  rather than exhausting worker memory.
+  Live HTTP event delivery is best-effort: failed batches are logged and dropped rather than requeued.
+  For how worker spans are shifted onto the coordinator's clock and exported, see
+  [Observability](observability.md#clock-alignment).
 
-- A worker spawns the attempt subprocess only after its initial lease renewal succeeds,
-  compensating for transmission latency during assignment dispatch.
-- Output logs and trace spans stream through bounded in-memory buffers;
-  if the coordinator slows down, backpressure slows subprocess output rather than exhausting worker memory.
-  Live event delivery is best-effort: if sending an event batch over HTTP fails,
-  the worker logs the error and discards the batch rather than requeuing it.
-- The worker estimates clock skew against the coordinator across heartbeat responses,
-  and the coordinator adjusts span timestamps by this offset to align traces accurately.
-  Each event batch carries the estimate the worker made before the attempt started, the same for the whole attempt,
-  and the coordinator shifts the batch's spans by it rather than by the heartbeats' latest:
-  an estimate refined between two batches would move later steps by more than the gap between steps,
-  and could place a step before the one it followed.
+### Assignment
 
-### Tool caches on workers
+The coordinator schedules pending attempts across workers using two fairness rules:
 
-The coordinator passes on the client's `--no-tool-caches`, as `sched.Request.NoToolCaches`, with the workspace's name
-and each cache's environment, and each assignment carries the coordinator's cache epoch,
-unless the coordinator can't read it, the pool has read a newer generation since the attempt was queued,
-as a registration or another attempt does after a prune, or the assignment would not fit without leaving it out.
-Since a worker polls for one assignment at a time, and takes each one's epoch before it polls again,
-no worker is sent an epoch older than one it holds.
-A worker started with `--tool-caches` keeps each workspace's [tool caches](storage.md#workers-caches-and-cache-epochs)
-under the epoch: its assignment loop chooses each attempt's cache root in memory, which it passes to the subprocess as
-`run.AttemptInput.ToolCacheRoot`, and a cleanup loop of its own sets aside every other epoch,
-so that a prune on the coordinator gives every worker's caches empty from its next assignment or registration.
-The subprocess keeps caches there only for a request whose workspace name is valid.
-A worker without the flag gives its runner no cache root, so every attempt mounts empty directories of its own,
-made in a `tool-caches/` directory of its buildah container's directory, on the store's volume,
-and records each cache as given empty in its result's provenance;
-a BUILD file that mounts caches builds the same on a coordinator, only slower.
-When either the worker or the coordinator is from a release before cache epochs, every cache is given empty,
-as that release always gave it, so they can be upgraded in either order.
-The runner deletes an attempt's caches itself before it removes the container, while the lease is still renewed,
-since `DeleteContainer` holds the store's locks throughout and would stall the worker's other attempts.
-What a killed or crashed attempt leaves goes with its container: `run.RemoveAttempt`, which the worker calls after
-every attempt and, on starting, for each one a crash left, deletes the container directory's `tool-caches/` first,
-outside the store's locks, then removes the container,
-whose own removal tries the delete again if that failed, and returns the
-failure, wrapped to say it was the caches. It takes a container whose layer is gone as already unmounted, so that a
-removal that failed partway, as one racing a process that a failed kill left writing can, is finished by the next.
+1. Builds with the fewest currently running attempts go first.
+2. Within a build, older queued actions go before newer ones.
 
-Deleting a large temporary cache that a subprocess left, once it crashed or the worker stopped it with a report
-still to send, as for output it couldn't read, can outlast the lease.
-The coordinator then counts the attempt lost rather than taking its report, retries it while its retry budget allows,
-and otherwise fails it as lost rather than with the subprocess's own failure.
-That is accepted: it needs large temporary caches left behind with a report still to send, which the runner avoids by
-deleting them itself as its attempt ends, so that only a subprocess that ended abnormally, or failed to delete them,
-leaves them.
+Platform matching enforces native execution:
+
+- A build treats a platform as native if it was offered when the build was submitted (via `--offer` or a registered
+  worker) or when the build reaches that target.
+  Command-running actions for a native platform run only on workers of that platform, waiting if none is currently
+  registered.
+- Command-running actions for non-native platforms run on the build's execution platform on a worker advertising an
+  emulator for the target architecture.
+- Actions that run no commands (such as add-only layers) prefer the same platform as above, but may run on any
+  available worker while none of the preferred platform is registered.
+- Once a platform is native for a build, the coordinator records it in the build's journal before dispatching work
+  so a coordinator restart will not silently fall back to emulation.
+  This write is best-effort: on failure, the coordinator logs it and runs natively anyway, and the next successful
+  journal write carries the platform (a crash before that write lands may emulate or refuse remaining work).
+
+If all workers for a required platform disconnect, the build pauses, emits a diagnostic waiting event, and waits
+until a matching worker registers or the client cancels the build.
 
 ### Leases and monotonic fencing
 
-The coordinator grants execution leases that expire if heartbeats cease.
-However, terminating a process does not guarantee immediate exit;
-a process in uninterruptible disk sleep may outlive a termination signal and its lease.
-The coordinator therefore relies on **monotonic fencing**:
-any report submitted after an attempt's lease has expired is permanently rejected.
-
-The following state diagram shows attempt lease states and fencing transitions.
+Terminating a subprocess does not guarantee immediate exit—a process in uninterruptible disk sleep can outlive a
+signal and its lease.
+The coordinator therefore enforces **monotonic fencing**: any report arriving after a lease expires is permanently
+rejected.
 
 ```mermaid
 stateDiagram-v2
@@ -282,65 +376,78 @@ stateDiagram-v2
     Retried --> [*]
 ```
 
-Fencing operates through cooperative timeouts:
+- **Cooperative fencing**: The worker tracks lease expiry on its local monotonic clock, fencing the attempt at a
+  conservative fraction of the lease measured from when the heartbeat was *sent*.
+  Because the coordinator renews upon receipt, the worker sends termination signals before the coordinator's lease
+  can expire.
+- **Explicit kills and timeouts**: Heartbeat timeouts fall under the monotonic fence; an explicit `kill` or `stale`
+  heartbeat response kills the attempt immediately.
+- **Cgroup cleanup**: Cleanup waits a bounded interval for processes to exit before removing the cgroup;
+  if a process stays stuck in uninterruptible sleep, cleanup logs a warning and yields, and workers sweep residual
+  cgroups on startup.
+- **Retry policy**: Build actions and publication Phase 1 digest uploads lost to dead workers are retried elsewhere up
+  to a bounded retry limit.
+  Final image pushes and publication Phase 2 tag writes are never reassigned to another worker after worker loss,
+  because external registry mutations may already have succeeded (transient HTTP errors within a live attempt are
+  still retried).
 
-- The worker calculates lease expiration using its local monotonic clock.
-  It fences an attempt at a conservative fraction of the lease duration,
-  measured from when the heartbeat request was *sent*.
-  Because the coordinator renews the lease upon receipt,
-  this timing ensures that the worker issues the termination signal
-  before the coordinator's view of the lease can expire.
-- Cgroup cleanup waits a bounded interval for processes to terminate before unlinking the cgroup.
-  If processes remain stuck in uninterruptible sleep, cleanup logs a warning and yields;
-  re-registering workers clean up residual cgroups during initialization.
-- If a heartbeat times out, the worker treats it as a transport failure governed by the monotonic fence.
-  If the coordinator explicitly answers that an attempt is stale or cancelled,
-  the worker kills the attempt immediately.
-- Actions lost due to dead workers are re-queued and dispatched to healthy workers up to a bounded retry limit.
-  Digest-based layer uploads in publications can safely be reassigned on worker loss.
-  However, final image pushes and publication tag-writing attempts are never reassigned to another worker
-  if a worker is lost, because external registry writes may have already succeeded.
-  (Within a live attempt, transient network errors during individual registry HTTP calls are retried normally.)
+## Tool caches on workers and cache epochs
 
-### Assignment
+A worker started with `--tool-caches` keeps persistent [tool caches](storage.md#tool-caches) beside its container
+store under a dedicated root:
 
-The coordinator dispatches work using balanced scheduling priorities:
+```text
+worker-tool-caches/<sha256 of resolved graph root>/<cache epoch>/
+```
 
-1. Actions from builds with the fewest currently running attempts are dispatched first.
-2. Older actions within a build take priority over newer ones.
+Below `<cache epoch>/`, the layout matches the standalone `tool-caches/` layout.
+Resolving and cleaning the graph root ensures restarts spelling the path differently reuse the same caches,
+and using a separate root keeps a worker and a standalone build sharing a container store out of each other's way so
+neither prunes the other's caches.
+A worker without `--tool-caches` (and `vamos coordinator --local`) passes no cache root to its runner, giving every
+attempt an empty temporary directory inside its container directory and recording it as given empty in provenance.
 
-Platform matching guarantees native execution:
+**Cache epochs.** A cache epoch ties worker tool caches to the coordinator's record store so coordinator prunes
+invalidate worker caches without the coordinator tracking which workers exist:
 
-- A build treats a platform as native if it was offered when the build was submitted,
-  either by configuration (`--offer`) or by a registered worker, or if one is offered later as the build reaches it.
-  Command-running actions for a native platform run only on workers of that platform,
-  and wait for one if none is currently registered.
-- Command-running actions for a platform the build doesn't treat as native
-  run on the build's execution platform under emulation.
-- An action that runs no command, such as an add-only layer, prefers the same platform as above,
-  but may run on any worker while none of that preferred platform is registered.
-- Emulated actions are assigned exclusively to workers of the execution platform that advertise an emulator
-  for the target architecture.
-- A platform, once native for a build, stays native for it: the coordinator records it in the build's journal
-  before dispatching work to it, so that after a coordinator restart its actions don't silently fall back to emulation.
-  The record is best-effort: if writing it fails, the coordinator logs the failure and still runs the work natively,
-  and the platform is carried by the build's next successful record.
-  A restart before that record lands may emulate or refuse the build's remaining work for that platform.
+- `RecordStore.CacheEpoch` returns the store's generation paired with a random 128-bit ID generated on first use and
+  stored in `epoch-<generation>/id` via flushed atomic rename.
+  Every prune advances the generation and creates a new epoch, as does replacing the store.
+  A damaged epoch directory (from a crash before flush) yields `cache.ErrNoCacheEpoch` until the next prune
+  (or until removed while the coordinator is stopped).
+- The coordinator includes the epoch on every registration and assignment it can, along with `--no-tool-caches`,
+  workspace name, and `CacheEnvironments`.
+  An epoch is omitted if unreadable, if a newer generation was observed since queueing, or if an assignment approaching
+  `remote.MaxJSONBody` must drop `CacheEnvironments` first and then the epoch to fit.
+- Because a worker polls one assignment at a time and adopts each valid epoch in assignment order before polling
+  again, it never receives an epoch older than its current one.
+- An attempt receives empty caches when its request omits environments, lacks a valid unreserved epoch, or has an
+  invalid workspace name.
+  Attempts given persistent caches pin their epoch until their subprocess and every child cgroup have exited.
+- When paired across an upgrade with a pre-epoch coordinator or worker, every cache is given empty (matching the
+  older release's behavior), so coordinator and workers can upgrade in either order.
 
-If all workers for a required platform disconnect, the build pauses, emits a diagnostic waiting event,
-and remains paused until matching workers reconnect or the client cancels the build.
+**Cleanup and container removal.** A background worker cleanup loop sets aside every unpinned epoch other than the
+current one by renaming it to `<root>.trash-*` (falling back to reserved in-place deletion if rename fails) and
+deletes trash outside container-store locks.
+Deletion never follows symlinks or crosses mount points (using `openat2` or `statx` mount IDs, logging and skipping
+directories if seccomp blocks both) and pauses while cgroups left by a prior worker run still hold processes or
+cannot be listed.
+
+For temporary empty caches inside an attempt's container directory, the runner deletes `tool-caches/` itself before
+removing the container while the lease is still renewed, avoiding holding container-store locks during `DeleteContainer`.
+After an attempt exits—and on worker startup for crashed attempts—`run.RemoveAttempt` likewise removes the container
+directory's `tool-caches/` outside store locks first, then deletes the container (treating an already-gone layer as
+unmounted so partial removals finish on retry).
+Deleting an unusually large temporary cache left behind by a crashed subprocess with a pending report can outlast
+the lease, causing the coordinator to count the attempt lost and retry it; this tradeoff is accepted because normal
+attempts clean up their own temporary caches before exiting.
 
 ## Coordinator crash resilience
 
-The coordinator maintains runtime state in memory, but persists build state to disk
-when configured with `Config.State`.
-State is stored in a designated directory containing an `instance` metadata file and individual job records
-under `jobs/<id>.json`.
-Each record is written to a temporary file, flushed to disk with `sync`, and atomically renamed into place.
-This allows active builds to resume transparently after process restarts.
-
-The following diagram shows which coordinator state is preserved in the disk journal versus state
-that is discarded and reacquired.
+When configured with `Config.State`, the coordinator persists active build state to a disk journal (`instance` plus
+`jobs/<id>.json`), writing each record via temp file, `sync`, and atomic rename under an exclusive `lock` file so at
+most one coordinator process owns the directory.
 
 ```mermaid
 flowchart LR
@@ -359,32 +466,23 @@ flowchart LR
     kept --> resume["a resumed build runs again from its start,<br/>and what finished before is a hit"]
 ```
 
-Journaling enforces specific crash invariants:
+Crash recovery enforces these invariants:
 
-- A job's record is written, synced, and renamed into place immediately upon admitting the job,
-  before returning the submission response to the client.
-  An exclusive lock file (`lock`) in the state directory prevents multiple coordinator processes
-  from accessing the state.
-- Push, publication, or pruning jobs interrupted by a crash fail immediately upon recovery,
-  since partial external registry modifications cannot be safely resumed.
-- Intermediate journal updates during execution are best-effort:
-  if a disk write fails, the coordinator logs a warning and continues in memory.
-  On restart, the job recovers from its last successfully synced checkpoint.
-- Critical recovery records—such as updating restart counters or finalizing completed outcomes—must succeed;
-  if recovery fails to sync to disk, the coordinator halts startup.
-- Recovered event streams begin after the highest event index emitted prior to the restart,
-  causing resumed client watch streams to encounter an explicit restart gap event.
+- Every admitted job is synced to disk before `Submit` responds to the client.
+- Interrupted push, publication, or prune jobs fail immediately on recovery because partial external mutations cannot
+  be safely resumed.
+- Intermediate journal updates during a build are best-effort: disk failures are logged while execution continues in
+  memory, and recovery resumes from the last synced checkpoint.
+- Critical recovery writes (restart counters, finalized outcomes) must succeed; startup halts if they fail to sync.
+- Resumed event streams start past the highest pre-restart event index, delivering a restart `gap` event to
+  reconnecting watchers.
 
-## Telemetry
-
-A coordinator exports each job's trace over OpenTelemetry, from the same spans it stores, its workers' among them,
-as [observability](observability.md) describes; a resumed job goes on in the same trace, since its IDs are derived.
+For coordinator OpenTelemetry trace export (including how resumed jobs continue in the same trace) and Prometheus/OTLP
+metrics, see [Observability](observability.md).
 
 ## Kubernetes deployment
 
-The Helm chart in [remote/helm/vamos](../../remote/helm/vamos/values.yaml) deploys Vamos services to Kubernetes.
-
-The following diagram shows the Kubernetes deployment topology defined in the Vamos Helm chart.
+The Helm chart in [remote/helm/vamos](../../remote/helm/vamos/values.yaml) deploys the remote topology to Kubernetes:
 
 ```mermaid
 flowchart TB
@@ -404,25 +502,20 @@ flowchart TB
     cm -.-> coord & wa & wb
 ```
 
-The Kubernetes resources are designed for specific operational requirements:
-
-| Resource | Implementation rationale |
+| Resource | Rationale |
 | --- | --- |
-| Coordinator StatefulSet (replicas: 1) | Ensures at most one coordinator process accesses the journal and cache volume claim. Replacements mount the persistent volume after the prior pod terminates. |
-| Worker Deployments (one per pool without persistence) | Deploys distinct worker pools to architecture-matched nodes, enabling native execution across `linux/amd64` and `linux/arm64`. |
-| Worker `emptyDir` storage, without persistence | Places buildah container storage on node-local ephemeral disks; storage survives worker container restarts to clean up residual attempts, but is discarded with the pod. |
-| Worker StatefulSets, with `workers.persistence.enabled` | Gives each worker a volume claim of its own for its container store and tool caches, which survives the pod moving, behind a headless Service; its component label made apart from the Deployment's, so that switching a pool's kind never lets one controller select the other's pods. Pools without persistence stay Deployments, which replace a dead node's pods once they are evicted from it. |
-| `workers.toolCaches.enabled` | Passes `--tool-caches`, a switch of its own, since a persistent store is safe for any deployment while persistent tool caches trust every client. |
-| Dedicated worker cgroup namespaces | Isolates attempt cgroups from node-level Kubernetes cgroup hierarchies (see below). |
+| Coordinator StatefulSet (`replicas: 1`) | Ensures at most one coordinator mounts the journal and cache volume claim at a time; a replacement mounts only after the prior pod terminates. |
+| Worker Deployments (without persistence) | Schedules distinct pools onto architecture-matched nodes (`linux/amd64`, `linux/arm64`) and replaces pods automatically if a node dies. |
+| Worker `emptyDir` storage (without persistence) | Keeps buildah container storage on node-local ephemeral disk; survives container restarts for residual cleanup, discarded with the pod. |
+| Worker StatefulSets (`workers.persistence.enabled`) | Gives each worker a dedicated volume claim for its container store and tool caches behind a headless Service, using a distinct component label so switching pool kinds never overlaps selectors. |
+| `workers.toolCaches.enabled` | Enables `--tool-caches` independently of persistence because persistent container storage is safe for any cluster whereas persistent tool caches trust every client. |
+| Dedicated worker cgroup namespaces | Isolates attempt cgroups from the host node hierarchy so workers sharing a node cannot kill each other's subprocesses. |
 
-In standard Kubernetes environments, privileged containers share the host node's cgroup namespace.
-If multiple worker pods ran directly in the host namespace, they would all share `/sys/fs/cgroup/vamos`,
-causing workers on the same node to inadvertently kill each other's child processes during cleanup.
-To prevent this, worker containers initialize in an isolated cgroup namespace using `unshare --cgroup --mount`
-and mount cgroup2 directly over `/sys/fs/cgroup`,
-ensuring the worker process roots its cgroup hierarchy within its own pod boundaries.
+In Kubernetes, privileged containers ordinarily share the node's cgroup namespace, which would make co-located workers
+share `/sys/fs/cgroup/vamos` and inadvertently terminate one another's attempts during cleanup.
+Worker containers therefore initialize inside a private cgroup namespace via `unshare --cgroup --mount` and mount
+cgroup2 over `/sys/fs/cgroup`, rooting their cgroup hierarchy inside each pod.
 
-Clients resolve the coordinator and registry services using internal Kubernetes DNS names.
-CLI commands such as `vamos build` communicate exclusively with the coordinator;
-operations like `vamos load`, `vamos save`, and client-side publications connect to the cache registries directly
-using the endpoints reported in coordinator capabilities.
+Clients reach the coordinator and registries via internal Kubernetes DNS names: `vamos build` talks only to the
+coordinator, while `load`, `save`, and `--push-from=client` also contact the registries advertised in
+`api.Capabilities.Registries`.

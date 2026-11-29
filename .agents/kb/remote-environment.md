@@ -1,7 +1,8 @@
 # Remote execution environment
 
 The design is explained, with diagrams, in [docs/design/remote-execution.md](../../docs/design/remote-execution.md):
-the coordinator, workers and registries, the worker API, leases and fencing, restarts, and the Kubernetes chart.
+the coordinator, workers and registries, remote differences from local execution, generation-fenced pruning,
+the worker API, leases and fencing, worker tool caches and cache epochs, restarts, and the Kubernetes chart.
 This file says how to run the environment for development and testing.
 
 [remote/compose.yaml](../../remote/compose.yaml) runs that environment with Docker Compose in the devcontainer,

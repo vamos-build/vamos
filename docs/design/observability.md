@@ -1,84 +1,188 @@
 ---
 title: "Observability"
-description: "How a coordinator exports each job's trace over OpenTelemetry, from the spans Vamos stores."
+description: "Built-in build traces (--trace), stored manifests and attempt traces, clock alignment, and coordinator OpenTelemetry trace and metric export."
 ---
 
-This document describes how a coordinator exports what it does over OpenTelemetry: each job's trace, made from the
-same spans that Vamos stores as the job's trace, and how those spans become OpenTelemetry's.
-The [telemetry](../../internal/telemetry/doc.go) package holds the SDK; no other package imports it but the
-coordinator and the CLI, which configure it.
+This document covers observability across Vamos in two layers built on the same recorded spans:
 
-## What is exported, and what isn't
+1. **Build traces** (`--trace`), which every executor records and stores as content blobs for every job so any build's
+   trace can be inspected after the fact.
+2. **OpenTelemetry export and metrics**, implemented in [telemetry](../../internal/telemetry/doc.go), which exports
+   coordinator job traces and coordinator/worker metrics to external collectors and Prometheus.
 
-A coordinator exports one trace for each job it runs, a build, a push or a publication, under a span for the job,
-holding the coordinator's spans of the job and the spans of the attempts it started, its workers' among them.
-The client's own spans aren't exported: a client may run under a CI tracer of its own, which `TRACEPARENT` joins, and
-the client is no service an operator watches. The local executor exports nothing, and neither does
-`vamos coordinator --local`, which serves one.
+## Build traces
 
-Spans are exported as they are stored, not as they end: a job's own spans when it ends, an attempt's once its result
-is recorded. So the exported trace and the stored one show the same spans, truncation included, at the cost of a
-delay as long as the job.
-A recorder callback that exported each span as it ended was rejected: it would need to agree with the trimming of
-stored traces, and a worker's spans arrive relayed in batches anyway.
+Every job records its trace regardless of whether the client passed `--trace`, and stores it as content blobs rather
+than streaming spans over the event channel.
+Keeping traces in the content store lets any client inspect a build's trace after completion, and lets cache hits
+reference the trace of the run that originally produced the cached artifact.
 
-## The hook points
+### Capturing and storing traces
 
-`sched` calls a `SpanSink` with each snapshot it stores: `Sharing` gives it an attempt's spans, with its cache write,
-once its result is recorded and before any job it served is told of its end, and `RunJob` gives it a job's as the
-job returns. Both are trimmed once and passed to the store and to the sink alike.
-`sched` never imports OpenTelemetry; the sink is an interface the coordinator fills with the bridge.
+Trace recording is split across two scopes—each job and each shared attempt:
 
-The bridge converts a snapshot off the build's path, on a goroutine of its own, through the SDK's batch processor,
-which blocks the converter rather than drop a span. When more than a bounded size of snapshots waits, the bridge drops
-the next whole, and the rest of its job, and says so in the coordinator's log: a trace is then cut short, never holed.
-Every span is bounded in what it holds, so that the exporters' queues are bounded too.
+- **Job manifest (`api.JobTrace`)**: `sched.ForJob` attaches a recorder to a job and returns a `sched.JobTrace`,
+  which collects the job's own spans and an entry for every node that went through the cache.
+  Before returning its outcome, the job trims and saves the manifest to the content store (under
+  `context.WithoutCancel` and a 10-second bound) and names it in `api.Outcome.Trace` (and serves it via
+  `api.Executor.Trace` while the job is remembered).
+  If saving fails, the outcome simply names no trace.
+- **Attempt trace**: `sched.Sharing` owns each attempt's spans.
+  It attaches a dedicated recorder via `tracing.WithRecorderAt`—so the attempt's spans nest under the starting
+  target's span and track—and assigns a random 128-bit attempt ID.
+  When the runner returns (whether it succeeded or failed), `Sharing` trims and stores the attempt's spans under
+  `context.WithoutCancel` and a 10-second bound before publishing results.
+  Each layer or task `ActionResult` stores the trace blob in `ActionResult.Trace` alongside `Provenance.Started` and
+  `Took` (from `sched.Report.Ran`), allowing later cache hits to report time saved without loading the trace blob.
+  `publish`'s `cache write` span is recorded separately and names the trace.
+  Every job waiting for the attempt receives the attempt ID, trace blob, and write span via `sched.Traced`—the
+  starter places it in the target's span and joiners place it on the target's `(shared)` track; a job that detached
+  early learns only the attempt ID.
 
-## IDs
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant J as sched.JobTrace
+    participant S as sched.Sharing
+    participant W as Runner or worker
+    participant CS as Content store
 
-IDs are derived, not drawn: a trace's from the coordinator's instance and the job, the job's span's likewise, and for
-a run after the first, as a build resumed after a restart has, from the run as well, an
-attempt's span's from its ID, and every other span's from the job and Vamos's span ID. A job resumed after a restart
-that kept the coordinator's state so goes on in the same trace, and a job that joined another's attempt links to the
-attempt's span without asking its starter for it. A job that joined an outer trace, through `TRACEPARENT`, takes its
-trace ID, and its job span is a child of the outer span. The SDK is given the chosen IDs through an `IDGenerator`
-that reads them from the context, which a test proves the pinned SDK keeps.
+    C->>J: Submit, ForJob records the job's spans
+    J->>S: Run a target's action
+    S->>W: Run with the attempt's own recorder
+    W-->>S: spans as they end, shifted onto coordinator's clock
+    S->>CS: store attempt trace, before result names it
+    S-->>J: Traced: attempt ID, trace, and cache write span
+    J->>CS: store job manifest, before outcome
+    J-->>C: Outcome naming the manifest
+```
 
-The CLI writes a job's exported trace ID on its top-level spans in the `--trace` file, so a user can find a build in
-the tracing backend from the file Vamos wrote.
+Like `Provenance`, `ActionResult.Trace` is excluded from action keys and is never checked before cache reuse:
+a result whose trace blob is missing is still reused normally, leaving only a gap if traced.
+`ContentStore.Stat` resolves a blob's size from its digest alone (without verifying bytes) so traces referenced by bare
+digest can be opened; all other reads require both digest and size.
 
-## Sampling
+### Bounds, costs, and transfer progress
 
-The coordinator reads `OTEL_TRACES_SAMPLER` itself rather than the SDK's environment, since it decides once for each
-job, as the job starts, before any span exists, and keeps or drops every span of the job's trace, its attempts'
-among them. Ratio samplers are a function of the trace ID, and a joined trace's flag is in the job's record, so a
-resumed job decides the same way again.
+Because every job records traces, `tracing.Enabled` checks do not spare an executor from preparing trace arguments,
+so trace-only arguments must stay cheap.
+Each recorder retains at most twice `tracing.MaxTraceSize` of spans in memory, and every stored trace is trimmed to
+`tracing.MaxTraceSize`.
+The 10-second save deadlines depend on the content store honoring its context: a stalled local disk that ignores
+cancellation delays job or attempt completion for as long as it stalls.
 
-## Links
+Span hierarchy, flow endpoints, stored encoding, and trimming rules live in [tracing](../../internal/tracing/doc.go).
+Network progress tracking in [transfer.go](../../internal/transfer/transfer.go) wraps `containers/image` progress
+events via `blobTracker`; because image configs can report completion without transferring bytes, progress spans
+reflect transfer progress rather than an exact byte audit.
 
-A job that joined another's attempt links its target's span to the attempt's span, in the starter's trace, once the
-attempt's snapshot is queued for export, which `Sharing` does before it releases the joiners. Every job's copy of
-the attempt's cache write is marked shared, so that the attempt's export holds it once; a job whose starter's trace
-isn't kept exports its own copy.
+### Clock alignment
 
-Where a stored trace draws an arrow, from the span that made something to one that used it, the exported span that
-used it links to the one that made it, if that was exported before it, through a bounded index of what spans
-produced. What the client's load made isn't exported, so a step that adds a glob's files has no link.
+When assembling a multi-process trace, timestamps from clients, coordinators, and workers must align onto one clock:
+
+- **Local builds**: The local executor shares the client's clock, so the offset is exactly zero.
+  Measuring it instead would add up to half a round-trip of error, which under load can place a job's span before the
+  client span that started it.
+- **Remote clients**: `cli.traceSession` samples `api.Capabilities.Clock` with bounded, unretried requests (retried
+  requests skew latency, and a dead coordinator must not block the command) and stores the measured offset in the
+  command trace so assembly aligns client and executor spans.
+- **Remote workers**: Workers always record spans because every assignment carries a trace.
+  Each worker estimates clock skew against the coordinator across heartbeat responses and attaches the estimate taken
+  *before the attempt started* to every event batch for that attempt.
+  The coordinator relays worker spans (retries included) into the attempt's context shifted by that fixed per-attempt
+  offset rather than the latest heartbeat estimate: shifting mid-attempt could move a later step backward past the
+  step before it.
+
+## OpenTelemetry export
+
+A coordinator exports each job's trace over OpenTelemetry from the same stored spans.
+[telemetry](../../internal/telemetry/doc.go) isolates the OpenTelemetry SDK so no other package imports it except
+`coord` and `cli` (which configure it).
+
+### What is exported, and what isn't
+
+A coordinator exports one trace per job (build, push, or publication) rooted at a job span, containing the
+coordinator's spans for the job and the spans of the attempts it started, including worker spans.
+Client spans are not exported: clients are not long-lived services operators monitor, and a client running under a
+CI tracer joins its trace through `TRACEPARENT`.
+The local executor and `vamos coordinator --local` export nothing.
+
+Spans are exported when stored rather than as they end—attempt spans once their result is recorded, job spans when
+the job returns.
+Exported traces therefore match stored traces, including truncation, at the cost of delaying export until the job
+finishes.
+Exporting each span live on end was rejected because it would have to stay consistent with stored-trace trimming,
+and worker spans already arrive relayed in batches.
+
+### Hook points and backpressure
+
+`sched` passes each trimmed snapshot to a `sched.SpanSink` interface implemented by the coordinator's telemetry
+bridge (so `sched` never imports OpenTelemetry):
+
+- `Sharing` passes an attempt's spans (with its cache write) once its result is recorded and before any waiting job
+  is notified.
+- `RunJob` passes a job's spans as the job returns.
+
+Both snapshots are trimmed once and shared identically between the content store and the sink.
+The bridge converts snapshots off the build's critical path on a dedicated goroutine feeding the SDK's batch
+processor, which blocks the converter rather than silently dropping individual spans.
+If queued snapshots exceed a bounded size, the bridge drops the next snapshot and the rest of its job, logging the
+drop in the coordinator's log so a trace is truncated cleanly rather than left with holes.
+Every span's attributes are bounded so exporter queues remain bounded as well.
+
+### Derived IDs
+
+Trace and span IDs are deterministically derived rather than drawn randomly:
+
+- Trace IDs derive from the coordinator instance and job ID.
+- Job span IDs derive from the instance, job ID, and run number (so a build resumed after a restart gets a fresh job
+  span within the same trace rather than colliding with its earlier run).
+- Attempt span IDs derive from the attempt ID, and all other span IDs derive from the job and Vamos span ID.
+
+Deterministic derivation means a resumed job continues in the same trace and a job joining another's attempt can link
+to the attempt's span without querying the starter.
+A job joining an outer trace via `TRACEPARENT` adopts the outer trace ID with its job span parented to the outer
+span.
+Chosen IDs are supplied to the SDK via a context-reading `IDGenerator` (verified by tests against the pinned SDK).
+The CLI also writes each job's exported trace ID onto its top-level spans in the `--trace` file so users can jump
+directly from a local trace file to the tracing backend.
+
+### Sampling
+
+The coordinator reads `OTEL_TRACES_SAMPLER` itself rather than delegating to the SDK's environment, deciding once per
+job at job start before any span exists and keeping or dropping the entire job trace (attempts included).
+Ratio samplers hash the trace ID, and an incoming `TRACEPARENT` sampled flag is persisted in the job journal so a
+resumed job makes the same sampling decision.
+
+### Links
+
+- **Shared attempts**: A job joining another's attempt links its target span to the attempt's span in the starter's
+  trace once `Sharing` has queued the attempt's snapshot for export (before releasing joiners).
+  Every job's copy of the attempt's cache write is marked `tracing.Shared` so the attempt's export includes it once;
+  if the starter's trace was not sampled, a sampled joiner exports its own copy.
+- **Causal flow arrows**: Where a stored trace draws a flow arrow from a producing span to a consuming span, the
+  exported consumer links to the producer if it was already exported, looked up through a bounded producer index.
+  Client load spans are not exported, so steps adding glob files carry no link.
 
 ## Metrics
 
-A coordinator's metrics come from three places. Histograms and the cache's counts are measured by the bridge from the
-spans it is given, whether or not their trace is kept, each under the context of the span it measures, so that a
-sampled one is its exemplar. Gauges are read from the pool's, the jobs' and the stores' state as each collection
-asks. Counters of what has no span of its own are counted where it happens, through `coord.Metrics`. Every counter is
-exported from zero, by each of the bounded values of its labels, and no label holds a target, a workspace, a job, an
-attempt, a worker or a file. A platform label is a registered worker's, which the deployment bounds: workers are
-trusted, as they write the cache's results. A histogram's exemplar names a span only once its snapshot is queued for
-export, which a shutdown out of time may still abandon; one the bridge drops is measured without one. What is
-measured from spans is what the stored trace keeps of them, so a trace trimmed to its bound may leave some out.
+### Coordinator metrics
 
-The metrics, as Prometheus names them; OpenTelemetry's names are the same with dots, without the unit's suffix or
-`_total`, such as `vamos.attempts.duration`.
+Coordinator metrics come from three sources:
+
+1. **Span-derived histograms and cache counters**, measured by the telemetry bridge from every snapshot it receives
+   (whether or not its trace is sampled), using the measured span's context so sampled spans attach as exemplars.
+   Measurements reflect stored spans (so a trimmed trace may omit dropped spans), and dropped snapshots record
+   without exemplars.
+2. **State gauges**, read from the worker pool, job table, and stores on collection.
+3. **Direct counters** (`coord.Metrics`), incremented where un-spanned events occur.
+
+Every counter initializes at zero for every bounded label combination, and no label carries high-cardinality values
+(targets, workspaces, jobs, attempts, workers, or file paths).
+Platform labels come from registered workers, which the trusted deployment bounds.
+
+The table below uses Prometheus names; OpenTelemetry names use dots without unit suffixes or `_total`
+(for example, `vamos.attempts.duration`).
 
 | Metric | Type | Labels | What it says |
 | --- | --- | --- | --- |
@@ -110,13 +214,15 @@ The metrics, as Prometheus names them; OpenTelemetry's names are the same with d
 | `http_server_request_body_size_bytes` | histogram | as above | The size of the API's requests' bodies |
 | `http_server_response_body_size_bytes` | histogram | as above | The size of the API's responses' bodies |
 
-`kind` is a target's, `layer`, `task` or `pull`, or a try's, those and `push`, `upload` or `tag`. The Go runtime's
-metrics, `go_*`, come from OpenTelemetry's runtime instrumentation, and aren't listed.
+`kind` is a target kind (`layer`, `task`, or `pull`) or a try kind (those plus `push`, `upload`, or `tag`).
+Standard Go runtime metrics (`go_*`) are also emitted by OpenTelemetry's runtime instrumentation and are omitted
+from the table.
 
-## Worker metrics
+### Worker metrics
 
-A worker exports its own counters over OTLP, or to its console, from zero; it exports no spans, which its coordinator
-does, and serves no Prometheus, since a fleet of workers would be scraped one by one.
+Workers export their own counters over OTLP or to the console, initialized at zero.
+They export no spans (the coordinator exports all spans) and serve no Prometheus endpoint (to avoid scraping an
+ephemeral worker fleet individually).
 
 | Metric | Type | What it says |
 | --- | --- | --- |
@@ -124,25 +230,20 @@ does, and serves no Prometheus, since a fleet of workers would be scraped one by
 | `vamos.worker.events.dropped` | counter | Batches of an attempt's output and spans the coordinator didn't take, which aren't sent again, but for those of an attempt it no longer counts, cancelled or lost |
 | `vamos.worker.cgroups.stuck` | counter | Attempts' cgroups that a kill couldn't empty in time, once each |
 
-## Configuration
+## Configuration and shutdown
 
-`Setup` reads the standard `OTEL_*` variables through a `Getenv` the coordinator passes, so that tests can run
-coordinators of different collectors at once, and builds the exporters itself rather than through `autoexport`,
-which reads the process's environment. Every setting it reads is passed to the SDK, its default if unset, so that
-the process's environment changes nothing `Getenv` decided; the exporters still read what `Setup` doesn't, such as
-certificate files and compression, from the process's environment, which outside a test is the same one.
-Nothing configured exports nothing, and a value `Setup` can't take fails the coordinator's start, naming the variable.
+`Setup` reads standard `OTEL_*` variables through a `Getenv` callback supplied by the coordinator—allowing tests to
+run multiple coordinators with distinct collectors—and constructs exporters directly rather than via `autoexport`.
+Every parsed setting (or its explicit default) is passed to the SDK so process environment values do not override
+`Getenv`, though underlying exporters still read unparsed transport settings (such as TLS certificates or
+compression) from the process environment.
+When nothing is configured, nothing is exported; invalid values fail coordinator startup and name the variable.
 
-## Shutdown
+OpenTelemetry's error handler for export failures is process-global: the last coordinator to listen replaces it
+(relevant only in multi-coordinator tests), and failures occurring before listening use whatever handler is currently
+installed.
 
-Each run of a job has a job span of its own, in the job's one trace: a build cut short by a restart and the run
-that resumes it are two spans, the resumed one's ID derived from its run, rather than two spans of one ID, which a
-backend would hold only one of. OpenTelemetry's error handler, where export failures and drops are reported, is the
-process's: the last coordinator to listen in a process replaces it, which only tests, running several, notice, and
-what fails before a coordinator listens, as a resumed job's export may, goes to whichever handler the process has, the
-SDK's own if none. A job cut short by the
-coordinator's shutdown is cancelled, its context ending before the worker pool does, rather than failed on the pool.
-
-The coordinator shuts its telemetry down after its API stops, so that the last jobs' spans are sent: the bridge
-converts what waits, then every exporter stops at once, within ten seconds, so that one whose collector doesn't
-answer strands no other.
+During coordinator shutdown, running jobs are cancelled before the worker pool closes so they record as cancelled
+rather than failed on the pool.
+Telemetry shuts down *after* the HTTP API stops: the bridge drains queued snapshots, then all exporters shut down
+concurrently within a 10-second timeout so an unreachable collector cannot strand other exporters.

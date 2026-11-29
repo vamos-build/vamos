@@ -1,10 +1,10 @@
 ---
 title: "Architecture"
-description: "The three execution phases, the client and executor components, and how build targets move through the pipeline."
+description: "The three build phases, target kinds, target identity across phases, and the client/executor boundary."
 ---
 
-This document describes the high-level architecture of Vamos: the three execution phases,
-the client and executor components, and how build targets transition through the pipeline.
+This document introduces Vamos's top-level architecture: the three phases of a command, the kinds of targets a build
+produces, how target identity changes between phases, and how the client and executor are separated.
 
 Vamos evaluates Starlark `BUILD` projects and builds OCI container images using the buildah library directly.
 It does not generate Dockerfiles or invoke Docker or buildah command-line executables to build targets:
@@ -12,15 +12,15 @@ Docker is a destination for built images, not the build engine.
 
 ## Phases
 
-Every command runs across three distinct phases, which [cli](../../internal/cli/doc.go) coordinates:
+Every command runs across three phases, coordinated by [cli](../../internal/cli/doc.go):
 
 | Phase | Placement | Owner | Boundary |
 | --- | --- | --- | --- |
-| Load | Client | [load](../../internal/load/doc.go) | Project files and Starlark evaluate into a graph and cached sources |
-| Run | Executor | [run](../../internal/run/doc.go) | Cached graph and sources execute into images or task files |
+| Load | Client | [load](../../internal/load/doc.go) | Project files and Starlark evaluate into a graph and captured sources |
+| Run | Executor | [run](../../internal/run/doc.go) | Cached graph and sources execute into images or task output trees |
 | Finish | Client or executor | [finish](../../internal/finish/doc.go) | Completed artifacts reach requested destinations |
 
-The following diagram shows how a build progresses through the three phases and what data crosses between them.
+The following diagram shows how a build progresses through the three phases and what crosses between them.
 
 ```mermaid
 flowchart LR
@@ -42,28 +42,61 @@ flowchart LR
     run -- "results" --> finish
 ```
 
-The graph structure and the content store form the boundary between load and run.
-No Starlark values, open file descriptors, or in-memory loader data structures cross this boundary.
-Because the executor operates entirely on self-contained graphs and content addresses,
-it never needs access to the source project workspace and can execute on another machine.
+The serialized graph and the content store form the boundary between load and run.
+No Starlark values, open file descriptors, or in-memory loader structures cross this boundary.
+Because the executor operates solely on self-contained graphs and content-addressed blobs,
+it never needs access to the project workspace.
 
-The executor manages the buildah runtime, local container storage, and base image pulls.
-Pushes and publications normally execute on the executor as well, using credentials configured in its environment.
-When passed `--push-from=client`, pushes execute during the finish phase instead,
-using the client's credentials and local registry settings.
-Registry interaction can therefore take place in either the run or finish phase depending on command flags.
+## Target kinds and outputs
 
-## Execution components
+A build graph consists of four target kinds, each producing a distinct artifact with its own lifetime:
 
-In the default configuration, the client executes all phases within its own process.
+```mermaid
+flowchart LR
+    pull["pull"] --> img1[("base image in the<br/>container store")]
+    layer["layer"] --> img2[("built image in the container store,<br/>outliving the job")]
+    task["task"] --> tree[("file tree in the<br/>content store")]
+    task -. "container discarded" .-> gone(("∅"))
+    index["index"] --> idx[["images for<br/>several platforms"]]
+```
 
-The following diagram shows the components when the client runs the executor locally within its own process.
+- A **pull** resolves and caches an upstream base image in the container store.
+- A **layer** builds a container filesystem layer and saves the resulting image in the container store,
+  where it persists beyond the job.
+- A **task** runs commands in an ephemeral container, discards the container when done,
+  and stores only the selected output files as a tree in the content store.
+- An **index** combines multiple platform-specific images into a multi-platform OCI index.
+
+How these artifacts are named, validated, and cached is detailed in [Storage and identity](storage.md).
+
+## Target identity across phases
+
+Vamos distinguishes between two kinds of package:
+
+- A **BUILD package** is a directory in a project workspace containing a `BUILD` file, addressed as `//dir:name`.
+- A **Go package** is an internal Go subsystem, such as `internal/sched`.
+
+During load, a target's identity combines its label and its configuration:
+if two targets depend on the same rule under different build configurations,
+the loader constructs two distinct nodes in the graph.
+Loader identity is tracked by `load.confLabel` in [config.go](../../internal/load/config.go),
+and the serialized execution graph is owned by [graph](../../internal/graph/doc.go).
+
+Once loading completes, execution ignores target labels and graph positions:
+targets are identified strictly by content address and action key,
+as detailed in [Storage and identity](storage.md#identities).
+
+## Client and executor
+
+By default, the client runs the executor in-process.
+Even within one process, the client talks to the executor only through the `api.Executor` interface
+and the `cache.ContentStore` interface.
 
 ```mermaid
 flowchart TB
     main["main<br/>re-exec, run command, report error"] --> cli
 
-    subgraph clientside["Client process"]
+    subgraph clientside["Client"]
         cli["cli<br/>commands and phases"]
         load["load<br/>Starlark → graph"]
         finish["finish<br/>delivery"]
@@ -79,81 +112,19 @@ flowchart TB
 
     cli --> load
     cli --> finish
-    cli -- "default" --> local
+    cli --> local
     local --> lsched --> runner
     runner --> cstore
     lsched --> dir
 ```
 
-When started with `--coordinator`, the client connects to a remote coordinator over HTTP,
-which delegates action execution across worker nodes.
+Keeping the client/executor contract self-contained lets Vamos swap the local executor for a remote one
+without changing how loading, scheduling, or delivery are modeled:
 
-The following diagram shows the distributed architecture when the client connects to a remote coordinator over HTTP.
+- **Local execution** runs `run.Local` in-process, backed by `sched` and a `localRunner` that calls buildah directly.
+- **Remote execution** replaces `run.Local` with an HTTP client talking to a coordinator,
+  which runs the same `sched` engine over a pool of worker nodes.
 
-```mermaid
-flowchart LR
-    cli["cli"] -- "--coordinator" --> rclient["remote.Client<br/>HTTP stub"]
-
-    subgraph coordinator["vamos coordinator"]
-        server["remote.Server"]
-        coord["coord.Coordinator<br/>api.Executor"]
-        csched["sched"]
-        pool["coord pool<br/>sched.Runner"]
-    end
-
-    subgraph workers["vamos worker × N"]
-        worker["worker.Worker"]
-        attempt["run.Attempt<br/>subprocess"]
-    end
-
-    rclient -- "HTTP" --> server
-    server --> coord --> csched --> pool
-    pool -- "assignments over HTTP" --> worker
-    worker --> attempt
-```
-
-The local executor and the coordinator are interchangeable implementations of the `api.Executor` interface.
-Clients interact with both through the same methods and distinguish them only by their reported capabilities.
-Both implementations use the same scheduling engine, [sched](../../internal/sched/doc.go),
-differing only in their `sched.Runner` backend:
-
-- The local executor uses a runner that calls buildah routines in-process.
-- The coordinator uses a pool runner that assigns actions to workers over HTTP,
-  where each worker executes actions in isolated subprocesses using the same buildah runner.
-
-Details of the coordinator and worker communication protocol appear in [Remote execution](remote-execution.md).
-The API contract and execution sequence are detailed in [Client/executor protocol](execution-protocol.md).
-
-## Target identity across phases
-
-Vamos distinguishes between two notions of package:
-
-- A BUILD package is a directory in a source workspace containing a `BUILD` file, addressed as `//dir:name`.
-- A Go package is an internal Go module subsystem, such as `internal/sched`.
-
-Before execution begins, a target's identity combines its label and its configuration:
-if two targets depend on the same underlying rule under different build configurations,
-the loader constructs two distinct nodes in the graph.
-Target configuration identity is tracked by `load.confLabel` in [config.go](../../internal/load/config.go),
-and the serialized execution model is represented by [graph](../../internal/graph/doc.go).
-Once loading completes, targets are identified strictly by content address and action key,
-as detailed in [Storage and identity](storage.md#identities).
-
-## Further reading
-
-The remaining design documents explore each subsystem in detail:
-
-- [Client/executor protocol](execution-protocol.md):
-  The API contract, job submission lifecycle, event streams, and push/publication/export mechanics.
-- [Package layering](package-layering.md):
-  Internal Go package dependencies, boundary verification rules, and extending the build language.
-- [Scheduling and concurrency](scheduling.md):
-  Graph traversal, deduplication of in-flight execution, event streaming, and concurrency locks.
-- [Storage and identity](storage.md):
-  Three storage layers, artifact identity calculations, action keys, and cache eviction.
-- [Container builds and delivery](container-builds.md):
-  Target execution lifecycles, execution platform selection, emulation, and artifact delivery.
-- [Remote execution](remote-execution.md):
-  Distributed execution across coordinators and workers, HTTP protocol, and Kubernetes deployment.
-- [Releases](releases.md):
-  Multi-platform packaging, glibc portability requirements, and installer script mechanics.
+The core design pages that follow describe single-machine execution.
+Distributed execution and every way it extends or differs from local execution are covered together in
+[Remote execution](remote-execution.md).

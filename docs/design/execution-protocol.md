@@ -1,29 +1,23 @@
 ---
 title: "Client/executor protocol"
-description: "The API between clients and executors: job submission, event streams, and push, publication and export jobs."
+description: "The api.Executor contract, job types, event streams, and the end-to-end local build sequence."
 ---
 
-This document describes the communication contract between client and executor components:
-the API interface, job submission lifecycle, data structures, and destination delivery jobs.
-The protocol enables the client to operate identically whether executing builds locally in-process
-or delegating to a remote coordinator.
+This document defines the communication contract between client and executor: the `api.Executor` interface,
+job requests, streaming events, outcomes, and the complete call sequence of a local build.
 
-For the system-level phases and execution topologies, see [Architecture](architecture.md).
+For how this same contract crosses HTTP to a remote coordinator, see [Remote execution](remote-execution.md).
 
 ## Boundary contract
 
-The communication contract between client and executor is defined in [api](../../internal/api/doc.go).
-It consists of plain data structures serializable to JSON, and the `api.Executor` job interface.
-Data values contain no host paths, file handles, or runtime library references.
-File content is addressed by digest, and container images are identified by ID with explicit storage locations.
-Values cross the boundary by copy, ensuring the executor retains no references to client-side structures.
+The client/executor boundary is defined in [api](../../internal/api/doc.go).
+Every type in `api` consists of plain, JSON-serializable data with no host paths, file descriptors, open files,
+or library handles.
+File content is addressed by `cache.Blob` digest and container images by image ID and storage locations.
+Values cross by copy (enforced via `Clone` methods), so the executor retains no references to client memory.
 
-Secret values are the single exception: they travel directly in memory without JSON serialization,
-ensuring that build secrets are never exposed over the network or dispatched to remote coordinators.
-Action key calculation for secrets is documented in [Storage and identity](storage.md#action-keys).
-
-The following class diagram shows the `api.Executor` and `cache.ContentStore` interfaces alongside
-their concrete implementations.
+Secret values are the single exception: `api.GraphRequest.Secrets` is never serialized to JSON,
+ensuring plaintext secrets stay strictly in memory within the client process and never cross a network transport.
 
 ```mermaid
 classDiagram
@@ -37,41 +31,8 @@ classDiagram
         +Result(ctx, id) (Outcome, error)
         +Prune(ctx) (JobID, error)
         +Release(ctx, id) error
+        +Trace(ctx, id) (cache.Blob, error)
     }
-    class ContentStore {
-        <<interface>>
-        +Has / Missing
-        +Put / PutBytes / Import
-        +Get / Read / ReadMany
-        +ClearContent
-    }
-    class Local["run.Local"]
-    class Coordinator["coord.Coordinator"]
-    class Client["remote.Client"]
-    class Server["remote.Server"]
-    class JSON["apitest.JSON"]
-    class Directory["cache.Directory"]
-
-    Executor <|.. Local : builds with buildah
-    Executor <|.. Coordinator : schedules on workers
-    Executor <|.. Client : HTTP stub
-    ContentStore <|.. Client
-    ContentStore <|.. Directory
-    Executor <|.. JSON : test wrapper
-    JSON o-- Executor : round-trips values as JSON
-    Server o-- Executor : serves
-    Server o-- ContentStore : serves
-```
-
-Clients submit a job request, watch its event stream, and retrieve its final outcome.
-Every job represents one operation: executing a graph, pushing an image, publishing tags, exporting blobs,
-or pruning cached artifacts.
-
-The following diagram shows the relationships between job requests, streaming events, and final outcomes.
-
-```mermaid
-classDiagram
-    direction LR
     class Request {
         Graph *GraphRequest
         Push *PushRequest
@@ -80,26 +41,54 @@ classDiagram
     }
     class Event {
         Position
-        Kind: status, output, spans, gap, done
+        Kind: status, output, gap, done
     }
     class Outcome {
         Results
         Pushed / Published / Exported / Pruned
         Failure
         Cancelled
+        Trace
     }
-    Request ..> Event : a job emits
-    Event ..> Outcome : the terminal event carries
+    class Local["run.Local"]
+    class JSON["apitest.JSON"]
+
+    Executor <|.. Local : builds in-process with buildah
+    Executor <|.. JSON : test wrapper
+    JSON o-- Executor : round-trips values as JSON
+    Executor ..> Request : accepts
+    Request ..> Event : job emits
+    Event ..> Outcome : terminal event carries
 ```
 
-Each [`api.Request`](../../internal/api/doc.go) structure specifies exactly one job type.
-The test suite `apitest.Contract` validates that all `api.Executor` implementations adhere to this contract,
-and `apitest.JSON` verifies that values round-trip through JSON without loss.
+Each `api.Request` specifies exactly one job type.
+`apitest.Contract` verifies every `api.Executor` implementation against the interface contract,
+and `apitest.JSON` wraps an executor to prove all values survive JSON round-tripping without loss.
 
-## Local build execution
+Failures cross the boundary as structured data (`api.Failure`) naming graph nodes rather than target labels;
+the client renders diagnostics against its own graph via `Describe`.
 
-The following sequence diagram traces the complete execution flow of a local build,
-from command invocation through artifact delivery.
+## Job types
+
+Every long-running operation on an executor is submitted as a job, watched for progress events, and terminated by a
+final `api.Outcome`:
+
+- **Graph job** (`GraphRequest`): resolves base pulls and builds requested targets in dependency order.
+- **Push job** (`PushRequest`): pushes a built image from the executor's storage to a destination registry using
+  executor credentials.
+- **Publication job** (`PublishRequest`): runs [two-phase publication](container-builds.md#publications)—uploading all
+  images by digest first, then writing and verifying tags.
+- **Export job** (`ExportRequest`): writes a built image's layers and manifest as blobs into the content store so the
+  client finish phase can load it into Docker or write an OCI archive.
+- **Prune job** (`Prune`): clears cached artifacts, rejected if any other job is active.
+
+Modeling delivery operations as jobs lets them execute where container images live while reusing the same event
+streaming, cancellation, and error reporting machinery.
+
+## Local build sequence
+
+The following sequence diagram traces a complete local `vamos load app` command across `cli`, `load`, the content
+store, `run.Local`, `sched.Scheduler`, `localRunner`, and `finish`.
 
 ```mermaid
 sequenceDiagram
@@ -115,7 +104,7 @@ sequenceDiagram
 
     user->>cli: vamos load app
     cli->>exec: Capabilities
-    exec-->>cli: platforms, graph versions, generation
+    exec-->>cli: platforms, graph versions
     cli->>load: Load(request)
     load->>store: put source trees
     load-->>cli: graph
@@ -152,25 +141,5 @@ sequenceDiagram
     cli->>exec: Release(job)
 ```
 
-In a remote build, the execution sequence follows the same steps through target completion,
-except that the client interacts with the executor and content store through `remote.Client`.
-A remote coordinator does not export image blobs to the content store:
-workers push built layers to a shared cache registry, and the client finish phase reads images directly from there.
-
-## Push, publication, and export jobs
-
-Push, publish, and export operations are modeled as jobs so they execute where container images reside:
-
-- A **push job** transfers an image from the executor's container store or a worker's cache repository
-  to a destination registry using executor credentials.
-- A **publication job** executes a two-phase delivery: it uploads all images by digest first,
-  and writes registry tags only after every upload succeeds.
-  On a coordinator, workers handle all destination-registry interaction with their own credentials;
-  the coordinator never contacts a destination registry.
-  It does contact the shared cache registry, to validate cache hits and to clear tags when pruning.
-  Detailed publication mechanics are described in [Container builds and delivery](container-builds.md#publications).
-- An **export job** publishes an image's layers and manifest as blobs into the content store,
-  enabling client-side delivery to load the image into a local Docker daemon or write an OCI archive.
-
-The [transfer](../../internal/transfer/doc.go) package provides shared image copying and progress tracing
-used by both client and executor.
+How `sched.Scheduler` traverses the graph, shares attempts across concurrent jobs, and manages job lifecycles and
+event buffers is detailed next in [Scheduling and concurrency](scheduling.md).

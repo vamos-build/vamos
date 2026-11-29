@@ -1,67 +1,39 @@
 ---
 title: "Container builds and delivery"
-description: "Target execution and delivery: the build lifecycle, result types, platform selection, emulation and destinations."
+description: "Source snapshots, platform selection and emulation, and delivering images and task outputs to destinations."
 ---
 
-This document describes target execution and artifact delivery in Vamos: the build lifecycle, target result types,
-execution platform selection, architecture emulation, and delivery to destinations.
-The phase transitions separating load, run, and finish are documented in [Architecture](architecture.md#phases).
+This document describes how Vamos loads and snapshots sources, chooses execution platforms and emulation,
+and delivers completed images and task outputs to their destinations in a standalone local build.
+Remote delivery over a shared cache registry and worker platform pools are covered in
+[Remote execution](remote-execution.md).
 
-## Build lifecycle
+## Evaluation and source snapshots
 
-Build execution follows a strict sequence:
+Graph evaluation is lazy: packages and targets not transitively required by the command's target arguments are never
+loaded.
+The single workspace-wide scan is `vamos update`, which traverses all packages to refresh lockfile pins.
 
-1. The loader configures every reachable target and captures referenced source trees into the content store.
-2. Base image pulls resolve and download necessary image layers.
-3. Target actions execute in dependency order.
+During load, Vamos captures every referenced source tree into the content store before execution begins.
+An `add()` step never reads live workspace files from the host filesystem during execution.
+If a file is edited while a build is in progress, the build continues using the snapshot captured at load time,
+preserving the association between action keys and executed inputs.
 
-Evaluation is lazy: packages and targets not transitively needed by requested command targets are never loaded.
-The only workspace-wide scan occurs during `vamos update`, which traverses all packages to refresh lockfile pins.
-
-Source file contents used during execution are strictly the immutable blobs captured in the content store.
-An `add()` step never reads live workspace files directly from the host filesystem during execution.
-If a developer modifies a file while a build is running, the build executes using the snapshot captured at load time,
-preserving deterministic cache key association.
-
-## Result kinds and storage lifetimes
-
-Different target types produce distinct outputs with different persistence rules:
-
-The following diagram shows the artifacts and storage lifetimes produced by each target kind.
-
-```mermaid
-flowchart LR
-    pull["pull"] --> img1[("image in the<br/>container store")]
-    layer["layer"] --> img2[("image in the container store,<br/>outliving the job")]
-    task["task"] --> tree[("file tree in the<br/>content store")]
-    task -. "container discarded" .-> gone(("∅"))
-    index["index"] --> idx[["images for<br/>several platforms"]]
-```
-
-- A **pull** caches an upstream base image layer in the container store.
-- A **layer** builds a container filesystem layer and saves the resulting image in the container store,
-  where it persists beyond the lifecycle of the job.
-- A **task** runs commands in an ephemeral container, discards the container upon completion,
-  and preserves only requested output files as a tree in the content store.
-- An **index** aggregates multiple platform-specific images into a multi-platform OCI index.
-
-Execution ownership is defined in [run](../../internal/run/doc.go),
-and cache validation is documented in [Storage and identity](storage.md).
+For the four target kinds and the artifacts they produce, see [Architecture](architecture.md#target-kinds-and-outputs);
+for execution ownership, see [run](../../internal/run/doc.go).
 
 ## Platforms and emulation
 
-Platform evaluation spans configuration, execution, and delivery phases.
-The system maintains a fundamental distinction between the **execution platform** (`EXEC_PLATFORM`),
-which identifies the host environment executing build commands,
-and the **target platform**, which describes the operating system and architecture of the resulting container image.
+Vamos distinguishes between two platforms throughout configuration, execution, and delivery:
 
-### The execution platform
+- The **execution platform** (`EXEC_PLATFORM`) identifies the environment executing build commands.
+- The **target platform** describes the OS and architecture of the resulting container image.
 
-The execution platform is a single global configuration chosen for the entire target graph.
-It determines how `EXEC_PLATFORM` rules are configured, directly fixing action keys and cache identity.
-The client selects this platform from the options advertised in `api.Capabilities.Platforms` before loading begins.
+### Selecting the execution platform
 
-The following diagram shows how the client selects the execution platform for a build.
+The execution platform is a single graph-wide configuration chosen before loading begins from the platforms advertised
+in `api.Capabilities.Platforms`.
+Because it controls how `EXEC_PLATFORM` rules configure, it directly determines action keys and cache identity.
 
 ```mermaid
 flowchart TD
@@ -69,7 +41,7 @@ flowchart TD
     flag -- "given" --> offered1{"executor<br/>offers it?"}
     offered1 -- "yes" --> use1["use it"]
     offered1 -- "no" --> refuse1["refused, listing<br/>those offered"]
-    flag -- "no" --> def{"coordinator's default,<br/>--default-exec-platform,<br/>set and offered?"}
+    flag -- "no" --> def{"executor default<br/>set and offered?"}
     def -- "yes" --> use2["use it"]
     def -- "no" --> host{"executor offers<br/>this machine's?"}
     host -- "yes" --> use3["use this machine's"]
@@ -79,16 +51,12 @@ flowchart TD
     count -- "several" --> refuse3["refused: choose one<br/>with --exec-platform"]
 ```
 
-Coordinators should configure `--default-exec-platform` so that clients connecting from different host architectures
-generate identical action keys for architecture-independent tasks.
+In a local build, the executor offers the host's own platform, so the host platform is selected automatically.
 
 ### Where an action runs
 
-After graph loading completes, the scheduler chooses the execution platform for each individual action
-via `Scheduler.runPlatform`.
-This selection is stored as runtime metadata in `sched.Request.RunPlatform` and is excluded from the action key.
-
-The following diagram shows how the scheduler assigns an action to a native or emulated platform.
+After loading completes, `Scheduler.runPlatform` chooses where each individual action runs,
+recording it in `sched.Request.RunPlatform` (outside the action key):
 
 ```mermaid
 flowchart TD
@@ -98,111 +66,93 @@ flowchart TD
     native -- "no" --> onExec["prefers the execution platform"]
     onP --> cmdsP{"Runs commands?"}
     onExec --> cmds{"Runs commands?"}
-    cmdsP -- "no" --> any["runs on the preferred platform,<br/>or on any worker while none of it is registered"]
+    cmdsP -- "no" --> any["runs on the preferred platform<br/>(or any available platform)"]
     cmds -- "no" --> any
     cmdsP -- "yes" --> runP["runs natively on P"]
     cmds -- "yes" --> emu["commands run emulated"]
-    emu --> permit{"Emulation required<br/>to be permitted?"}
-    permit -- "no (local executor today)" --> runemu["runs, provenance records emulation"]
+    emu --> permit{"Emulation opt-in<br/>required?"}
+    permit -- "no (local executor)" --> runemu["runs, provenance records emulation"]
     permit -- "yes, and --emulate given" --> runemu
     permit -- "yes, not given" --> refuse["target refused<br/>before running"]
 ```
 
-A coordinator advertises all platforms supported across its registered workers,
-dispatching actions to native workers whenever available.
-When actions require emulation on a coordinator, `sched.Options.OptIn` enforces that the client granted permission
-via `api.GraphRequest.Emulate` (set by the `--emulate` flag).
-The local executor does not yet require this opt-in, executing emulated targets locally whenever handlers are available.
+The local executor does not require `--emulate` opt-in, executing foreign-architecture commands locally whenever a
+kernel emulator handler is available.
+For multi-platform worker pools and coordinator opt-in rules, see
+[Remote execution](remote-execution.md#platforms-and-emulation).
 
 ### Multi-platform indexes and single-image destinations
 
-Indexes serve as command-line build roots or publication units.
-How an index is evaluated depends on the requested CLI operation:
+How an `image_index` target evaluates depends on the command:
 
-- `build`, `push`, and `publish` commands build and preserve multi-platform indexes.
-- `load` and `save` commands select a single platform manifest before evaluating dependencies,
+- `build`, `push`, and `publish` build and preserve the full multi-platform index.
+- `load` and `save` select a single platform manifest before evaluating dependencies,
   avoiding building image variants that Docker daemons or single-image archives cannot consume.
 
-Target edge propagation and destination manifest selection are managed by `workspace.edge` and `workspace.imageRoot`
+Edge propagation and single-image root selection are managed by `workspace.edge` and `workspace.imageRoot`
 in [load](../../internal/load/doc.go).
 
 ### Emulation and binfmt_misc
 
 Cross-compilation and emulated binary execution are distinct mechanisms.
-Wherever possible, builds should use native cross-compilation toolchains
-(such as the Go compiler configuration in [golang-cli/BUILD](../../examples/golang-cli/BUILD)).
-When steps execute foreign binaries directly, execution relies on the Linux kernel's `binfmt_misc` facility.
+Where possible, prefer native cross-compilation toolchains
+(as in [golang-cli/BUILD](../../examples/golang-cli/BUILD)).
+When `run()` steps execute foreign binaries directly, execution relies on the Linux kernel's `binfmt_misc` facility.
 
-Kernel `binfmt_misc` handlers belong to the host kernel rather than individual containers:
+`binfmt_misc` handlers belong to the host kernel rather than individual containers:
 
 - Handlers registered with the `F` (fix-binary) flag—including those registered by Docker Desktop
-  and the `tonistiigi/binfmt` container—open the emulator binary at registration time.
-  They execute foreign binaries in any container without needing `/proc/sys/fs/binfmt_misc` mounted,
-  and without requiring emulator binaries to be present inside the container filesystem.
-- Handlers registered without the `F` flag look up emulator paths inside the container executing the binary,
-  requiring the emulator binary to exist within the container filesystem.
+  and `tonistiigi/binfmt`—open the emulator binary at registration time.
+  They execute foreign binaries inside any container without mounting `/proc/sys/fs/binfmt_misc`
+  and without copying the emulator binary into the container filesystem.
+- Handlers registered without the `F` flag resolve the emulator path inside the container executing the binary,
+  requiring the emulator to exist in the container's filesystem.
 
 Mounting `/proc/sys/fs/binfmt_misc` inside a container exposes only administrative registration files;
 it does not resolve `exec format error` failures.
-In remote execution, workers inspect `/proc/sys/fs/binfmt_misc` only to report available emulators
-to the coordinator during registration, as described in [Remote execution](remote-execution.md#assignment).
-
-For Docker Desktop's bundled QEMU configuration,
-see Docker's [multi-platform emulation guide](https://docs.docker.com/build/building/multi-platform/#qemu).
-On macOS systems with Apple silicon, Rosetta provides hardware-assisted x86_64 emulation
-through Docker Desktop's virtual machine settings.
+For Docker Desktop's bundled QEMU setup, see Docker's
+[multi-platform emulation guide](https://docs.docker.com/build/building/multi-platform/#qemu).
+On Apple silicon macOS hosts, Rosetta provides hardware-assisted `x86_64` emulation through Docker Desktop's VM.
 
 ## Artifact delivery
 
-Delivery is decoupled from target execution and caching.
-When a build completes, successful target outputs remain cached in the store even if subsequent delivery fails;
-the system does not roll back executor cache writes on delivery failures.
+Delivery in the finish phase is decoupled from target execution and caching.
+When a build succeeds, its target results remain cached even if subsequent delivery fails;
+Vamos never rolls back cache writes on a delivery error.
 
-### Where finish reads an image
+### Reading completed outputs
 
-The finish phase reads completed outputs strictly from designated result stores;
-it never inspects loader data structures, live workspace files, or the executor's internal working directories.
-
-The following diagram shows how the finish phase retrieves images and task outputs from local or remote stores.
+The finish phase reads artifacts solely from result stores;
+it never inspects loader state, live workspace files, or the executor's internal working directories.
 
 ```mermaid
-flowchart TD
-    result(["api.Result"]) --> over{"Over a<br/>coordinator?"}
-    reg["read from the registry location<br/>the result names, with the client's<br/>credentials and settings"]
-    over -- "yes" --> reg
-    over -- "no" --> export["export job: the local executor<br/>publishes the image's blobs<br/>to the content store"]
-    export --> layout["finish reads them<br/>through an OCI layout"]
-    result --> isindex{"An index?"}
-    isindex -- "yes" --> members["assembled from<br/>its members' locations"]
-    reg --> dest
-    layout --> dest
-    members --> dest
-    dest[/"Docker, archive, registry"/]
-    task(["task result"]) --> files["files from the content store"] --> dir[/"directory"/]
+flowchart LR
+    img(["image result"]) --> export["export job:<br/>publish blobs to content store"] --> layout["finish reads via<br/>OCI layout"] --> idest[/"Docker, archive,<br/>or client push"/]
+    idx(["index result"]) --> members["assembled from<br/>members' blobs"] --> idest
+    task(["task result"]) --> files["read tree from<br/>content store"] --> fdest[/"local directory"/]
 ```
 
-Delivery mechanics adapt to the execution environment:
+- For `load` and `save`, the local executor runs an **export job** that writes the image's layers and manifest
+  as blobs into the content store.
+  Finish then reads them through an OCI layout and streams them directly to the local Docker daemon or an OCI archive.
+- For `push` and `publish`, delivery normally runs as a job on the executor using the executor's registry credentials.
+  Passing `--push-from=client` moves delivery into the finish phase instead, using the client's credentials and
+  local registry settings (`--tls-verify`).
+- For task outputs, finish reads the output file tree directly from the content store and installs it into the
+  target directory.
 
-- In local builds, the executor runs an export job publishing image blobs to the content store,
-  and delivery streams blobs directly to Docker or local archives without network transport.
-- In remote builds, the coordinator does not export blobs to the content store;
-  the client finish phase reads images directly from the registry locations reported in the action result.
-- Client TLS settings (`--tls-verify`) govern outbound destination connections.
-  For intermediate images, `finish` matches repository prefixes against `api.Capabilities.Registries`:
-  if the policy marks an intermediate registry insecure, the client sets `DockerInsecureSkipTLSVerify`,
-  which disables TLS certificate verification and allows HTTP fallback for reading source artifacts
-  while maintaining configured TLS verification for final destinations.
+In remote execution, workers push built layers to a shared cache registry and the coordinator does not run export
+jobs; finish reads directly from that registry.
+See [Remote execution](remote-execution.md#image-locations-and-delivery).
 
 ### Publications
 
-Publication delivers images across two coordinated phases,
-guaranteeing that destination tags are never modified until all image content is fully uploaded.
-
-The following sequence diagram shows the two-phase publication workflow to destination registries.
+Publication delivers one or more images across two phases so destination tags are never modified until every image's
+content has been uploaded:
 
 ```mermaid
 sequenceDiagram
-    participant P as Publisher (executor job, worker, or finish.Publish)
+    participant P as Publisher (executor job or finish.Publish)
     participant R as Destination registries
 
     rect rgba(127,127,127,0.1)
@@ -225,24 +175,19 @@ sequenceDiagram
     end
 ```
 
-The publication phases enforce specific guarantees:
+1. **Phase 1: Upload by digest.**
+   Every blob and manifest is uploaded to destination registries by digest.
+   Because no tag moves during this phase, a failed upload leaves existing tags untouched.
+2. **Phase 2: Apply and verify tags.**
+   Once every digest is uploaded, the publisher writes each tag and reads it back to verify.
+   Transient network errors during registry HTTP calls are retried;
+   if tagging fails partway through, the outcome reports which tags were successfully verified.
 
-1. **Phase 1: Content upload by digest**:
-   Every layer blob and manifest is uploaded to destination registries strictly by content digest.
-   Because digest uploads do not move tags, failed uploads leave existing tags unaffected.
-   On a coordinator, uploads execute as attempts across worker nodes and are safely retried on network failure.
-2. **Phase 2: Tag application**:
-   Once all digests exist at the destination, the publisher writes the designated tags.
-   Tag application retries transient network errors during registry calls,
-   but on a coordinator, the whole tagging attempt is never reassigned to another worker if the worker is lost,
-   since remote writes may have already taken effect.
-   If interrupted, the publisher reports the tags successfully verified.
+Both executor jobs and client-side finish reuse [transfer](../../internal/transfer/doc.go) for image copying.
 
 ### File destinations
 
-Task outputs delivered to local directories follow an atomic staging sequence:
-
-The following state diagram shows the lifecycle of installing task output files into a destination directory.
+Task outputs written to local directories use an atomic staging sequence:
 
 ```mermaid
 stateDiagram-v2
@@ -257,20 +202,15 @@ stateDiagram-v2
     Cleanup --> [*]: failure is only a warning
 ```
 
-The installation sequence stages outputs before placing them at the destination path:
-
-- Preflight checks confirm filesystem permissions before extracting outputs.
-- Files are staged in a temporary sibling directory beside the destination.
-- Installation swaps the staged directory into place using atomic directory exchange (`exchange`).
-  Where the underlying filesystem does not support atomic exchange (returning `EINVAL`),
-  it falls back to a two-step swap that moves the existing destination aside,
-  meaning the destination path is briefly absent before the staged directory moves into place.
-- Cleanup removes replaced files; failures during post-install cleanup emit warnings but do not fail the build.
+- **Preflight** checks destination permissions before extracting files.
+- **Prepare** stages the extracted tree in a temporary sibling directory beside the destination.
+- **Install** swaps the staged directory into place using atomic directory exchange (`exchange`).
+  On filesystems that do not support atomic exchange (`EINVAL`), it falls back to a two-step rename that moves the
+  existing directory aside first, leaving the destination path briefly absent.
+- **Cleanup** deletes replaced files; cleanup errors emit warnings without failing the command.
 
 ### Host and container path mapping
 
-Path handling rules govern file translations across host filesystems and container chroots
-during source capture, checkout, and task output extraction:
+Path translation rules across host filesystems and container chroots during source capture, checkout, and task output
+extraction—including symlink handling, permission masking, and traversal bounds—are owned by the symbol comments of
 `cache.Checkout`, `fileset.Walk`, `targetState.addSource`, and `collectOutput`.
-Symlink handling, permission masking, and directory traversal constraints are documented in their respective Go symbol
-comments.
