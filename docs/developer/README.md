@@ -100,5 +100,5 @@ Vamos documentation follows strict ownership boundaries:
 
 - Go symbol contracts are documented in doc comments directly above declarations.
 - Package-level invariants, lifecycles, and navigation are documented in each package's `doc.go`.
-- Cross-package interactions, data models, and architectural decisions are documented here in `docs/design/`.
+- Cross-package interactions, data models, and architectural decisions are documented here in `docs/developer/`.
 - Contributor workflows, testing instructions, and validation steps are indexed in [AGENTS.md](../../AGENTS.md).

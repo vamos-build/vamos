@@ -1,6 +1,6 @@
 # Container build and delivery lifecycle
 
-The design is explained, with diagrams, in [docs/design/container-builds.md](../../docs/design/container-builds.md):
+The design is explained, with diagrams, in [docs/developer/container-builds.md](../../docs/developer/container-builds.md):
 the build lifecycle, result kinds, the execution and run platforms, emulation and binfmt_misc, and delivery.
 This file says where to change it and which tests guard it.
 

@@ -1,5 +1,5 @@
 # Values for the Vamos remote execution chart.
-# See docs/design/remote-execution.md for how the pieces fit together, .agents/kb/remote-environment.md for how to
+# See docs/developer/remote-execution.md for how the pieces fit together, .agents/kb/remote-environment.md for how to
 # run the chart in development, and docs/user/reference/cli/coordinator.md and worker.md for the flags.
 #
 # Nothing here authenticates: the coordinator and the registries are for a trusted network alone.

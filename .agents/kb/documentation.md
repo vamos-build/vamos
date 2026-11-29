@@ -7,7 +7,7 @@ Link to the owner when another scope needs it.
 | --- | --- | --- |
 | Symbol | Go doc comment immediately above the declaration | Preconditions, concurrency, errors and ownership |
 | Package | Its `doc.go` package comment | Responsibility, package-wide rules, lifecycle and navigation to symbols |
-| Design | [docs/design/](../../docs/design/README.md) | Components, boundaries, data flow and the decisions behind them, with diagrams |
+| Design | [docs/developer/](../../docs/developer/README.md) | Components, boundaries, data flow and the decisions behind them, with diagrams |
 | Repository | An atomic file in this directory | Contributor workflows, where to change a subsystem and the tests that guard it |
 | Routing | [AGENTS.md](../../AGENTS.md) | Task/path to documentation links only |
 | User workflow | [docs/user/](../../docs/user/README.md), example project READMEs | Fundamentals, install pages, references and runnable project setup |
@@ -25,7 +25,7 @@ Example project READMEs own project-specific setup and checks, including non-Go 
 and link to the fundamentals or the install pages for shared Vamos setup.
 
 [docs/site](../../docs/site/astro.config.mjs) publishes `docs/user/` at the site's root
-and `docs/design/` under `/design` as a Starlight site on Cloudflare Workers;
+and `docs/developer/` under `/developer` as a Starlight site on Cloudflare Workers;
 `sections` in `links.mjs` lists those directories.
 Each Markdown file there is a page, and a README is its directory's index.
 Start each page with `title` and `description` frontmatter instead of a `#` heading,
@@ -58,7 +58,7 @@ both listen on all interfaces, since VS Code cannot forward a port bound only to
 The root command and Go example also have `doc.go`.
 [features](../../internal/features/) holds only tests, so its package comment is in `features_test.go`.
 `internal/` contains only a dependency test, so its architectural context belongs in
-[docs/design/package-layering.md](../../docs/design/package-layering.md),
+[docs/developer/package-layering.md](../../docs/developer/package-layering.md),
 without adding a production package just for documentation.
 
 Write for engineers familiar with Go and OCI.
@@ -116,7 +116,7 @@ Check local links and inspect `go doc ./internal/<package>` after changing packa
 
 ## Design documents
 
-[docs/design](../../docs/design/README.md) explains Vamos's design to its developers:
+[docs/developer](../../docs/developer/README.md) explains Vamos's design to its developers:
 what spans packages, how the parts interact, and why, including rejected alternatives.
 A knowledge-base file on the same subject links to its design page and keeps only what a change needs:
 the symbols to inspect, the tests that guard each decision, gotchas and commands.
@@ -142,4 +142,4 @@ config:
 
 A diagram that parses can still be unreadable, so look at it rendered after changing it.
 The devcontainer's `mmdc` renders every diagram of a Markdown file to an image each, numbered from 1:
-`mmdc -q -i docs/design/storage.md -o <scratch>/storage.md -e png -s 2`, with `<scratch>` outside the repository.
+`mmdc -q -i docs/developer/storage.md -o <scratch>/storage.md -e png -s 2`, with `<scratch>` outside the repository.

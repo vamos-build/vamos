@@ -109,7 +109,7 @@ RUN GOBIN=/usr/local/bin GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gocache \
 
 # markdownlint-cli2, the engine behind the davidanson.vscode-markdownlint extension, to report the same
 # Markdown problems at the command line.
-# Mermaid's CLI, mmdc, to render the diagrams in Markdown, such as docs/design's, to images for review.
+# Mermaid's CLI, mmdc, to render the diagrams in Markdown, such as docs/developer's, to images for review.
 # Puppeteer drives Fedora's headless Chromium rather than downloading its own, with Chromium's sandbox off,
 # since Chromium won't start as root with it on; the wrapper gives mmdc both through a Puppeteer config.
 # min-release-age takes dependencies at least two weeks old, as the repository's npm projects do.

@@ -12,13 +12,13 @@ export const github = "https://github.com/vamos-build/vamos";
 
 /**
  * The site's sections: the directory of docs/ holding a section's pages, and the path the site serves them under.
- * The user guide is served at the root, and the developer guide, the design documents, under /design.
+ * The user guide is served at the root, and the developer guide, the design documents, under /developer.
  * The design documents, written for contributors reading the repository, may link relatively to any file in it,
  * which the site turns into the file's GitHub URL.
  */
 export const sections = [
   { dir: "user", title: "User guide", prefix: "", linksToRepo: false },
-  { dir: "design", title: "Developer guide", prefix: "design/", linksToRepo: true },
+  { dir: "developer", title: "Developer guide", prefix: "developer/", linksToRepo: true },
 ];
 
 /**
@@ -69,9 +69,9 @@ export function markdownPath(slug) {
 
 /**
  * Returns the collection id of a page from its path relative to docs/, or undefined for a file in no section:
- * "reference/cli" for user/reference/cli.md and "design/storage" for design/storage.md.
+ * "reference/cli" for user/reference/cli.md and "developer/storage" for developer/storage.md.
  * A README is its directory's index page, and takes the id Starlight's own loader would give an index.md:
- * the directory's, as "install" for user/install/README.md and "design" for design/README.md,
+ * the directory's, as "install" for user/install/README.md and "developer" for developer/README.md,
  * but "index" for the site's root, user/README.md.
  * starlight-sidebar-topics finds a guide's first page by that id.
  * @param {string} file

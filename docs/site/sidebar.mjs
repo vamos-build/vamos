@@ -68,22 +68,22 @@ const guides = {
       ],
     },
   ],
-  design: [
-    { label: "Overview", link: "/design/" },
-    "design/architecture",
-    "design/storage",
-    "design/container-builds",
-    "design/execution-protocol",
-    "design/scheduling",
-    "design/remote-execution",
-    "design/observability",
-    "design/package-layering",
-    "design/releases",
+  developer: [
+    { label: "Overview", link: "/developer/" },
+    "developer/architecture",
+    "developer/storage",
+    "developer/container-builds",
+    "developer/execution-protocol",
+    "developer/scheduling",
+    "developer/remote-execution",
+    "developer/observability",
+    "developer/package-layering",
+    "developer/releases",
   ],
 };
 
 /** Starlight icons for the guides, by their section's directory. */
-const icons = { user: "open-book", design: "code-branch" };
+const icons = { user: "open-book", developer: "code-branch" };
 
 /**
  * A starlight-sidebar-topics topic for each guide, named by its section's title and linking to its index.

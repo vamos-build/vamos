@@ -5,7 +5,7 @@ Image builds need root, a privileged container, `BUILDAH_ISOLATION=chroot`
 and a volume for `/var/lib/containers`; no OCI runtime is installed.
 The Docker socket is mounted for destination checks.
 `run` steps for another architecture use the emulators the Docker host's kernel has registered,
-with nothing to set up in the devcontainer, as [docs/design/container-builds.md](../../docs/design/container-builds.md#emulation-and-binfmt_misc)
+with nothing to set up in the devcontainer, as [docs/developer/container-builds.md](../../docs/developer/container-builds.md#emulation-and-binfmt_misc)
 explains.
 Docker Desktop registers them itself;
 a Linux host without them needs them registered on the host,

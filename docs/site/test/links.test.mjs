@@ -9,12 +9,12 @@ const repo = mkdtempSync(path.join(tmpdir(), "links-"));
 after(() => rmSync(repo, { recursive: true, force: true }));
 const docs = path.join(repo, "docs");
 const pages = path.join(docs, "user");
-const design = path.join(docs, "design");
+const developer = path.join(docs, "developer");
 mkdirSync(path.join(pages, "reference"), { recursive: true });
-mkdirSync(design);
+mkdirSync(developer);
 mkdirSync(path.join(repo, "internal/sched"), { recursive: true });
 for (const file of ["README.md", "fundamentals.md", "reference/cli.md"]) writeFileSync(path.join(pages, file), "");
-for (const file of ["README.md", "storage.md"]) writeFileSync(path.join(design, file), "");
+for (const file of ["README.md", "storage.md"]) writeFileSync(path.join(developer, file), "");
 for (const file of ["main.go", "AGENTS.md", "internal/sched/doc.go"]) writeFileSync(path.join(repo, file), "");
 const from = path.join(pages, "fundamentals.md");
 /**
@@ -96,13 +96,13 @@ test("a link of only a query goes to its own page", () => {
 });
 
 test("links between the user guide and the design documents go to their pages", () => {
-  assert.equal(resolve("[storage](../design/storage.md#pins)"), "[storage](/design/storage.md#pins)");
-  assert.equal(resolve("[design](../design/)"), "[design](/design.md)");
-  assert.equal(resolve("[guide](../user/README.md)", path.join(design, "README.md")), "[guide](/index.md)");
+  assert.equal(resolve("[storage](../developer/storage.md#pins)"), "[storage](/developer/storage.md#pins)");
+  assert.equal(resolve("[design](../developer/)"), "[design](/developer.md)");
+  assert.equal(resolve("[guide](../user/README.md)", path.join(developer, "README.md")), "[guide](/index.md)");
 });
 
 test("a design document's link to another file of the repository goes to its GitHub URL", () => {
-  const file = path.join(design, "storage.md");
+  const file = path.join(developer, "storage.md");
   assert.equal(
     resolve("[sched](../../internal/sched/doc.go#L1) [internal](../../internal/) [agents](../../AGENTS.md)", file),
     `[sched](${github}/blob/main/internal/sched/doc.go#L1) [internal](${github}/tree/main/internal) ` +
@@ -114,7 +114,7 @@ test("a design document's link to another file of the repository goes to its Git
 test("a README takes its directory's id, as Starlight gives an index page, but the root's is index", () => {
   assert.equal(idOf("user/README.md"), "index");
   assert.equal(idOf("user/install/README.md"), "install");
-  assert.equal(idOf("design/README.md"), "design");
-  assert.equal(idOf("design/storage.md"), "design/storage");
+  assert.equal(idOf("developer/README.md"), "developer");
+  assert.equal(idOf("developer/storage.md"), "developer/storage");
   assert.equal(idOf("other/page.md"), undefined);
 });
