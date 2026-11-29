@@ -70,8 +70,8 @@ remote execution and observability each layer on top in a dedicated page.
    Introduces the three phases (load, run, finish), the four target kinds, target identity across phases,
    and the client/executor boundary.
 2. [Storage and identity](storage.md):
-   Explains the three storage layers, action keys, image identity, lockfile pins, target history, tool caches,
-   and local pruning.
+   Explains the four stores (content, record, container, and tool caches), action keys, image identity,
+   lockfile pins, target history, and local pruning.
 3. [Container builds and delivery](container-builds.md):
    Covers lazy loading and source snapshots, platforms and emulation,
    and delivering images and task outputs to Docker, archives, registries, and directories.

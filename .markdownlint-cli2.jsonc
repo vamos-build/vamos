@@ -4,9 +4,9 @@
   "config": {
     // .agents/kb/documentation.md wraps prose within 120 columns; tables and literal examples stay intact.
     "MD013": { "line_length": 120, "tables": false, "code_blocks": false },
-    // The README's logo and the fundamentals page's artifact grid need HTML that Markdown can't express.
+    // The README's logo, the fundamentals page's artifact grid, and multi-line table cells need HTML that Markdown can't express.
     "MD033": {
-      "allowed_elements": ["h1", "img", "p", "picture", "source", "table", "tbody", "td", "th", "thead", "tr"]
+      "allowed_elements": ["br", "h1", "img", "p", "picture", "source", "table", "tbody", "td", "th", "thead", "tr"]
     },
     // Tables are written `| cell |` without padding, so one changed cell doesn't realign the whole table in diffs.
     "MD060": { "style": "compact" },

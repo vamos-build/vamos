@@ -11,13 +11,11 @@ For how this same contract crosses HTTP to a remote coordinator, see [Remote exe
 ## Boundary contract
 
 The client/executor boundary is defined in [api](../../internal/api/doc.go).
-Every type in `api` consists of plain, JSON-serializable data with no host paths, file descriptors, open files,
-or library handles.
-File content is addressed by `cache.Blob` digest and container images by image ID and storage locations.
-Values cross by copy (enforced via `Clone` methods), so the executor retains no references to client memory.
-
-Secret values are the single exception: `api.GraphRequest.Secrets` is never serialized to JSON,
-ensuring plaintext secrets stay strictly in memory within the client process and never cross a network transport.
+Every type in `api` is plain, JSON-serializable data with no host paths, file descriptors, open files,
+or library handles: file content is addressed by `cache.Blob` digest, container images by image ID and storage
+locations, and values cross by copy (`Clone`) so the executor retains no references to client memory.
+Secret values (`api.GraphRequest.Secrets`) are the single exception—never serialized to JSON so plaintext secrets
+remain strictly in memory within the client process and never cross a network transport.
 
 ```mermaid
 classDiagram
@@ -51,22 +49,17 @@ classDiagram
         Trace
     }
     class Local["run.Local"]
-    class JSON["apitest.JSON"]
 
     Executor <|.. Local : builds in-process with buildah
-    Executor <|.. JSON : test wrapper
-    JSON o-- Executor : round-trips values as JSON
     Executor ..> Request : accepts
     Request ..> Event : job emits
     Event ..> Outcome : terminal event carries
 ```
 
-Each `api.Request` specifies exactly one job type.
-`apitest.Contract` verifies every `api.Executor` implementation against the interface contract,
-and `apitest.JSON` wraps an executor to prove all values survive JSON round-tripping without loss.
-
-Failures cross the boundary as structured data (`api.Failure`) naming graph nodes rather than target labels;
-the client renders diagnostics against its own graph via `Describe`.
+Each `api.Request` specifies exactly one job type, emits a stream of `api.Event` values while it runs,
+and finishes with a terminal event carrying its `api.Outcome`.
+Failures travel in that outcome as structured `api.Failure` data naming graph nodes rather than target labels,
+so the client renders diagnostics against its own graph via `Describe`.
 
 ## Job types
 
