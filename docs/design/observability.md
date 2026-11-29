@@ -1,4 +1,7 @@
-# Observability
+---
+title: "Observability"
+description: "How a coordinator exports each job's trace over OpenTelemetry, from the spans Vamos stores."
+---
 
 This document describes how a coordinator exports what it does over OpenTelemetry: each job's trace, made from the
 same spans that Vamos stores as the job's trace, and how those spans become OpenTelemetry's.

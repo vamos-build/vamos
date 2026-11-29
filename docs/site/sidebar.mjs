@@ -56,6 +56,22 @@ export const sidebar = [
       "reference/remote",
     ],
   },
+  {
+    label: "Design",
+    collapsed: true,
+    items: [
+      { label: "Overview", link: "/design/" },
+      "design/architecture",
+      "design/execution-protocol",
+      "design/package-layering",
+      "design/scheduling",
+      "design/storage",
+      "design/container-builds",
+      "design/remote-execution",
+      "design/observability",
+      "design/releases",
+    ],
+  },
 ];
 
 /** The slugs of the sidebar's pages, in order, with "" for the index. */

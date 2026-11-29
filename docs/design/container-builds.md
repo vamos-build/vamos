@@ -1,4 +1,7 @@
-# Container builds and delivery
+---
+title: "Container builds and delivery"
+description: "Target execution and delivery: the build lifecycle, result types, platform selection, emulation and destinations."
+---
 
 This document describes target execution and artifact delivery in Vamos: the build lifecycle, target result types,
 execution platform selection, architecture emulation, and delivery to destinations.

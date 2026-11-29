@@ -1,4 +1,7 @@
-# Architecture
+---
+title: "Architecture"
+description: "The three execution phases, the client and executor components, and how build targets move through the pipeline."
+---
 
 This document describes the high-level architecture of Vamos: the three execution phases,
 the client and executor components, and how build targets transition through the pipeline.

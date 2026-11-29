@@ -1,4 +1,7 @@
-# Scheduling and concurrency
+---
+title: "Scheduling and concurrency"
+description: "How the scheduler traverses target graphs, deduplicates concurrent attempts, streams events and synchronizes."
+---
 
 This document describes the scheduling and concurrency model in Vamos: how the scheduler traverses target graphs,
 coordinates runner backends, deduplicates concurrent attempts, streams events, and enforces synchronization.

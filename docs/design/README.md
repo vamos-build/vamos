@@ -1,4 +1,7 @@
-# Vamos design
+---
+title: "Vamos design"
+description: "How Vamos is structured, the boundaries between its components and the decisions behind them, in reading order."
+---
 
 This directory contains the design documentation for Vamos, written for contributors and maintainers.
 It explains how the system is structured, the boundaries between its components,

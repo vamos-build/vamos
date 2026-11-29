@@ -1,4 +1,7 @@
-# Storage and identity
+---
+title: "Storage and identity"
+description: "The three storage layers and tool caches, action keys, image naming, pin resolution and cache pruning."
+---
 
 This document describes storage, artifact identity, and caching in Vamos: the three storage layers,
 tool caches beside them, action key generation, image naming, pin resolution, and cache pruning.

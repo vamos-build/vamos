@@ -1,4 +1,7 @@
-# Remote execution
+---
+title: "Remote execution"
+description: "Coordinator and workers: their protocols, attempt leasing and worker fencing, crash recovery and Kubernetes deployment."
+---
 
 This document describes remote execution in Vamos: the distributed topology of coordinator and workers,
 communication protocols, attempt leasing and worker fencing, crash recovery, and Kubernetes deployment.

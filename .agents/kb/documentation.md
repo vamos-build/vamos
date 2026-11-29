@@ -24,19 +24,23 @@ The [example index](../../examples/README.md) helps users choose projects and bu
 Example project READMEs own project-specific setup and checks, including non-Go toolchains,
 and link to the fundamentals or the install pages for shared Vamos setup.
 
-[docs/site](../../docs/site/astro.config.mjs) publishes `docs/user/` as a Starlight site on Cloudflare Workers;
-each Markdown file there is a page, and a README is its directory's index.
+[docs/site](../../docs/site/astro.config.mjs) publishes `docs/user/` at the site's root
+and `docs/design/` under `/design` as a Starlight site on Cloudflare Workers;
+`sections` in `links.mjs` lists those directories.
+Each Markdown file there is a page, and a README is its directory's index.
 Start each page with `title` and `description` frontmatter instead of a `#` heading,
 which Starlight renders from the title.
 Add a new page to the sidebar in `sidebar.mjs`, which also orders `llms.txt`.
 Link to another page with a relative link, which works on GitHub and which the site turns into the page's URL.
-Link to any other repository file by its GitHub URL, `https://github.com/vamos-build/vamos/blob/main/<path>`;
-the build rejects a relative link to one.
+In the user guide, link to any other repository file by its GitHub URL,
+`https://github.com/vamos-build/vamos/blob/main/<path>`; the build rejects a relative link to one.
+A design document links to such a file relatively, as its readers work in the repository,
+and the site turns the link into the file's GitHub URL.
 Agents get the same pages as Markdown: at each page's path with `.md`, in `llms.txt` and `llms-full.txt`,
 and at the page's own URL when they ask with `Accept: text/markdown`, which `worker.mjs` answers.
 Cloudflare watches `docs/` and builds and deploys the site itself, so no CI workflow builds it,
 and a change outside `docs/` never rebuilds it; that is why the guide cannot link to other files relatively.
-After changing the user guide, run `pnpm install && pnpm build` in `docs/site`;
+After changing the user guide or a design document, run `pnpm install && pnpm build` in `docs/site`;
 the build fails on a link to a missing file or to a file that is not a page, but does not check anchors.
 Astro caches rendered pages between builds, so after changing how code is highlighted,
 such as `src/code-themes.mjs`, run `pnpm exec astro build --force`, or the pages keep their old colors.

@@ -1,4 +1,7 @@
-# Package layering and dependencies
+---
+title: "Package layering and dependencies"
+description: "The internal package hierarchy, the import rules and how they are checked, and how to add a step to the build language."
+---
 
 This document describes the internal package hierarchy of Vamos: import dependency rules,
 boundary isolation rationale, architectural verification, and the procedure for extending

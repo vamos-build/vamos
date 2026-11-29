@@ -7,10 +7,31 @@ import { unified } from "unified";
 
 export const github = "https://github.com/vamos-build/vamos";
 
-/** Returns the directory of the user guide and of the repository, given the site's root URL. */
+/**
+ * The site's sections: the directory of docs/ holding a section's pages, and the path the site serves them under.
+ * The user guide is served at the root.
+ * The design documents, written for contributors reading the repository, may link relatively to any file in it,
+ * which the site turns into the file's GitHub URL.
+ */
+export const sections = [
+  { dir: "user", title: "User guide", prefix: "", linksToRepo: false },
+  { dir: "design", title: "Design", prefix: "design/", linksToRepo: true },
+];
+
+/** Returns the section of a file, given its path relative to docs/, or undefined if it is in none. */
+function sectionOfFile(file) {
+  return sections.find(({ dir }) => file.startsWith(`${dir}/`));
+}
+
+/** Returns the section of a page from its collection id: the one with the longest prefix that the id starts with. */
+export function sectionOf(id) {
+  return sections.filter(({ prefix }) => id.startsWith(prefix)).sort((a, b) => b.prefix.length - a.prefix.length)[0];
+}
+
+/** Returns the docs directory, holding the sections, and the repository's directory, given the site's root URL. */
 export function layout(root) {
   return {
-    pages: fileURLToPath(new URL("../user/", root)),
+    docs: fileURLToPath(new URL("../", root)),
     repo: fileURLToPath(new URL("../../", root)),
   };
 }
@@ -28,20 +49,27 @@ export function markdownPath(slug) {
   return `/${slug || "index"}.md`;
 }
 
-/** Returns the collection id of a page from its path in the guide: "index" for a README, "reference/cli" for a reference. */
+/**
+ * Returns the collection id of a page from its path relative to docs/, or undefined for a file in no section:
+ * "index" for user/README.md, "reference/cli" for user/reference/cli.md and "design/storage" for design/storage.md.
+ */
 export function idOf(file) {
-  return file.replace(/\.md$/, "").replace(/(^|\/)README$/, "$1index").toLowerCase();
+  const section = sectionOfFile(file);
+  if (!section) return undefined;
+  const page = file.slice(section.dir.length + 1);
+  return section.prefix + page.replace(/\.md$/, "").replace(/(^|\/)README$/, "$1index").toLowerCase();
 }
 
 /**
  * Resolves a relative link written to work on GitHub, in the file `from`, into a link that works on the site.
- * A link to a page, or to a directory of the guide holding a README, becomes `pagePath` of its slug,
+ * A link to a page, or to a directory of a section holding a README, becomes `pagePath` of its slug,
  * keeping any query and fragment; a link of only a query or fragment is to `from` itself.
- * A link to a missing file throws, so a moved page cannot leave a broken link behind,
- * and so does a link to any other file: the guide links to those by their GitHub URL,
- * since the site is rebuilt only when the guide changes and could not notice the file moving.
+ * A link to a missing file throws, so a moved page cannot leave a broken link behind.
+ * So does a link from the user guide to any other file: the guide links to those by their GitHub URL,
+ * since the site is rebuilt only when docs/ changes and could not notice the file moving.
+ * A design document's link to any other file of the repository becomes the file's GitHub URL.
  */
-export function resolveLink(url, from, { pages, repo }, pagePath) {
+export function resolveLink(url, from, { docs, repo }, pagePath) {
   const [, target, suffix] = /^([^?#]*)(.*)$/s.exec(url);
   let abs;
   try {
@@ -54,11 +82,13 @@ export function resolveLink(url, from, { pages, repo }, pagePath) {
   }
   const isDirectory = statSync(abs).isDirectory();
   const page = isDirectory ? path.join(abs, "README.md") : abs;
-  const inPages = path.relative(pages, page);
-  if (inPages.startsWith("..") || !page.endsWith(".md") || !existsSync(page)) {
-    throw new Error(`${path.relative(repo, from)}: link to ${target}, which is not a page; use its GitHub URL`);
+  const id = page.endsWith(".md") && existsSync(page) ? idOf(path.relative(docs, page)) : undefined;
+  if (id !== undefined) return pagePath(slugOf(id)) + suffix;
+  const inRepo = path.relative(repo, abs);
+  if (sectionOfFile(path.relative(docs, from))?.linksToRepo && !inRepo.startsWith("..")) {
+    return `${github}/${isDirectory ? "tree" : "blob"}/main/${encodeURI(inRepo)}` + suffix;
   }
-  return pagePath(slugOf(idOf(inPages))) + suffix;
+  throw new Error(`${path.relative(repo, from)}: link to ${target}, which is not a page; use its GitHub URL`);
 }
 
 export function isRelative(url) {

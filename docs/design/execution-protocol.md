@@ -1,4 +1,7 @@
-# Client/executor protocol
+---
+title: "Client/executor protocol"
+description: "The API between clients and executors: job submission, event streams, and push, publication and export jobs."
+---
 
 This document describes the communication contract between client and executor components:
 the API interface, job submission lifecycle, data structures, and destination delivery jobs.

@@ -1,4 +1,7 @@
-# Releases
+---
+title: "Releases"
+description: "How Vamos is built, tested, packaged and distributed, and the design of the installation script."
+---
 
 This document describes how Vamos is built, tested, packaged, and distributed: the multi-architecture release pipeline,
 binary portability and glibc requirements, packaging decisions, and the installation script design.
