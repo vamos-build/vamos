@@ -91,8 +91,7 @@ remote execution and observability each layer on top in a dedicated page.
    Maps the internal Go package hierarchy, enforced import boundaries,
    and the pipeline for extending the build language.
 2. [Releases](releases.md):
-   Documents the multi-architecture release pipeline, glibc portability requirements,
-   and the installer script.
+   Documents the multi-architecture release pipeline, glibc portability requirements, and the installer script.
 
 ## Documentation ownership
 

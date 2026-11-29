@@ -3,15 +3,15 @@ title: "Scheduling and concurrency"
 description: "Graph traversal, backend interfaces, attempt sharing across concurrent jobs, job lifecycles, and concurrency rules."
 ---
 
-This document describes how [sched](../../internal/sched/doc.go) executes target graphs, deduplicates concurrent
-attempts, manages job lifecycles and event streams, and synchronizes callbacks.
+This document describes how [sched](../../internal/sched/doc.go) executes target graphs,
+deduplicates concurrent attempts, manages job lifecycles and event streams, and synchronizes callbacks.
 
-`sched` walks a target graph in topological order, computes action keys, checks cached results, dispatches uncached
-actions to a `Runner`, and records completed outputs.
+`sched` walks a target graph in topological order, computes action keys, checks cached results,
+dispatches uncached actions to a `Runner`, and records completed outputs.
 It imports neither buildah, container storage, nor Starlark.
-This separation is a Go package boundary rather than a separate binary—the single `vamos` executable links all
-subcommands—and allows the same scheduling engine to drive both the local executor and a remote coordinator
-(see [Remote execution](remote-execution.md)).
+This separation is a Go package boundary
+rather than a separate binary—the single `vamos` executable links all subcommands—and allows the same scheduling engine
+to drive both the local executor and a remote coordinator (see [Remote execution](remote-execution.md)).
 
 ## Scheduler and backend interfaces
 
@@ -93,10 +93,10 @@ classDiagram
 The scheduler and runner share no in-memory state beyond the content store.
 A `sched.Request` carries every input an action needs, including the tag record for a pull;
 the runner never reads the record store or the target graph directly.
-Only `sched.Sharing` writes action results and tag records to the record store, and only after the runner has
-published the target's artifacts and returned its `Report`.
-This ordering ensures the record store never points to an unpublished artifact; under concurrent writes, the latest
-write wins.
+Only `sched.Sharing` writes action results and tag records to the record store,
+and only after the runner has published the target's artifacts and returned its `Report`.
+This ordering ensures the record store never points to an unpublished artifact;
+under concurrent writes, the latest write wins.
 The scheduler writes [target history](storage.md#target-history) separately, as history references no artifacts.
 
 ## Walking a graph
@@ -126,19 +126,22 @@ flowchart TD
 
 1. **Pull resolution**: Every base image pull resolves before any build target starts.
    Pulls sharing a record resolve sequentially in declaration order so tag resolution is deterministic.
-2. **Target dispatch**: Ready targets whose dependencies have completed dispatch concurrently up to
-   `sched.Options.Bound` (set to 1 in the local executor, running ready targets sequentially).
+2. **Target dispatch**: Ready targets whose dependencies have completed
+   dispatch concurrently up to `sched.Options.Bound`
+   (set to 1 in the local executor, running ready targets sequentially).
 
-When a target fails, the scheduler stops dispatching new work, lets already-running targets finish and record their
-results, and reports the first failure as the job's outcome.
+When a target fails,
+the scheduler stops dispatching new work, lets already-running targets finish and record their results,
+and reports the first failure as the job's outcome.
 Internal graph-walk maps are mutated exclusively by the main `walk` goroutine between dispatches;
 dispatched actions read only their immutable `Request` and the stores.
 
 ## Sharing execution attempts
 
 An **attempt** is a single execution of an action.
-`sched.Sharing` wraps the backend `Runner` so concurrent jobs (or multiple nodes within one job) needing the same
-action key share a single in-flight attempt instead of duplicating work:
+`sched.Sharing` wraps the backend `Runner`
+so concurrent jobs (or multiple nodes within one job) needing the same action key
+share a single in-flight attempt instead of duplicating work:
 
 ```mermaid
 sequenceDiagram
@@ -161,18 +164,19 @@ sequenceDiagram
 
 Sharing enforces these coordination rules:
 
-- **Cache miss attachment**: An ordinary job hitting a cache miss attaches to an existing in-flight attempt for the
-  same action key, including one started by a forced rebuild.
-- **Forced rebuilds**: For the requested roots and their index members, `--rebuild` bypasses cache
-  lookups and never attaches to an existing attempt; dependencies can still reuse cached results or attach to in-flight
-  attempts.
+- **Cache miss attachment**: An ordinary job hitting a cache miss
+  attaches to an existing in-flight attempt for the same action key, including one started by a forced rebuild.
+- **Forced rebuilds**: For the requested roots and their index members,
+  `--rebuild` bypasses cache lookups and never attaches to an existing attempt;
+  dependencies can still reuse cached results or attach to in-flight attempts.
   A forced rebuild's new attempt replaces the key's active slot so subsequent jobs attach to the newer execution.
 - **Result delivery**: Every attached job receives the attempt's outcome (with logs replayed to late joiners),
   and the latest completed attempt updates the record store.
 - **Cancellation**: Cancelling a job detaches it from shared attempts.
   An attempt keeps running while at least one job remains attached and is cancelled only when the last job detaches.
-- **Intra-job deduplication**: Distinct nodes in one job with identical action keys (such as multiple platform
-  variants of an index sharing an `EXEC_PLATFORM` task) share one attempt unless a rebuild is forced.
+- **Intra-job deduplication**: Distinct nodes in one job with identical action keys
+  (such as multiple platform variants of an index sharing an `EXEC_PLATFORM` task)
+  share one attempt unless a rebuild is forced.
 - **Emulation permission**: A job without emulation permission may attach to an in-flight emulated attempt
   (its output is identical to a cache hit moments later), but cannot start one itself;
   if required, the scheduler reports a platform mismatch error naming both platforms and available resolutions.
@@ -188,10 +192,10 @@ governs only that individual call.
 Events append to a bounded ring buffer limited by both event count and total output bytes.
 Clients consume events by position without blocking execution:
 
-- Watching from a position that has already been evicted emits a `gap` event first, naming the earliest retained
-  position.
-- A watcher that falls behind the retained window is dropped with `api.ErrFellBehind` and reconnects from its last
-  seen position.
+- Watching from a position that has already been evicted emits a `gap` event first,
+  naming the earliest retained position.
+- A watcher that falls behind the retained window is dropped with `api.ErrFellBehind`
+  and reconnects from its last seen position.
 
 A build's **demand** is tracked through active `Watch` connections (and `Release`):
 
@@ -212,20 +216,20 @@ stateDiagram-v2
     Evicted --> [*]: calls answer ErrExpired while remembered
 ```
 
-When demand is withdrawn, `sched.Withdrawn` tells the walk to dispatch no more targets while letting in-flight
-attempts finish and record their results, after which the job fails as expired.
+When demand is withdrawn, `sched.Withdrawn` tells the walk to dispatch no more targets
+while letting in-flight attempts finish and record their results, after which the job fails as expired.
 Explicit `Cancel`, by contrast, cancels the job's context immediately and detaches it from all running attempts.
 In the local executor, no demand grace period is configured, so jobs never expire from being unwatched.
-(How a coordinator configures grace periods, sweeps expired jobs, and cancels un-demanded queued attempts is
-described in [Remote execution](remote-execution.md#queueing-fairness-and-demand).)
+(How a coordinator configures grace periods, sweeps expired jobs, and cancels un-demanded queued attempts
+is described in [Remote execution](remote-execution.md#queueing-fairness-and-demand).)
 
 ### Cancellation
 
 Cancellation takes effect at boundaries between non-interruptible operations:
 between shell commands in buildah, between file transfers during checkout, between replayed log records,
 between directory scans during capture, and between statement evaluations in `BUILD` files.
-Calling `Local.Close` cancels all active jobs, waits for their goroutines to exit, removes lingering container state
-and temporary files, and returns any errors.
+Calling `Local.Close` cancels all active jobs, waits for their goroutines to exit,
+removes lingering container state and temporary files, and returns any errors.
 
 ## Concurrency and callbacks
 
@@ -239,8 +243,8 @@ When modifying callbacks, account for three rules:
 - Callbacks may be invoked concurrently from multiple goroutines.
 - Never invoke user or downstream callbacks while holding an internal mutex, to avoid latency spikes and deadlocks.
 
-Exact synchronization contracts live in the symbol doc comments of `sched.Events`, `blobTracker`,
-`cache.LogRecorder`, and `cli.eventPrinter`.
+Exact synchronization contracts live in the symbol doc comments of `sched.Events`, `blobTracker`, `cache.LogRecorder`,
+and `cli.eventPrinter`.
 For how traces are captured across jobs and shared attempts, see [Observability](observability.md#build-traces).
-For local cache directory locking during builds and pruning, see
-[Storage and identity](storage.md#pruning-and-local-locking).
+For local cache directory locking during builds and pruning,
+see [Storage and identity](storage.md#pruning-and-local-locking).

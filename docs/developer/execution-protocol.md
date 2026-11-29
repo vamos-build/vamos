@@ -3,19 +3,20 @@ title: "Client/executor protocol"
 description: "The api.Executor contract, job types, event streams, and the end-to-end local build sequence."
 ---
 
-This document defines the communication contract between client and executor: the `api.Executor` interface,
-job requests, streaming events, outcomes, and the complete call sequence of a local build.
+This document defines the communication contract between client and executor:
+the `api.Executor` interface, job requests, streaming events, outcomes, and the complete call sequence of a local build.
 
 For how this same contract crosses HTTP to a remote coordinator, see [Remote execution](remote-execution.md).
 
 ## Boundary contract
 
 The client/executor boundary is defined in [api](../../internal/api/doc.go).
-Every type in `api` is plain, JSON-serializable data with no host paths, file descriptors, open files,
-or library handles: file content is addressed by `cache.Blob` digest, container images by image ID and storage
-locations, and values cross by copy (`Clone`) so the executor retains no references to client memory.
-Secret values (`api.GraphRequest.Secrets`) are the single exception—never serialized to JSON so plaintext secrets
-remain strictly in memory within the client process and never cross a network transport.
+Every type in `api` is plain, JSON-serializable data
+with no host paths, file descriptors, open files, or library handles:
+file content is addressed by `cache.Blob` digest, container images by image ID and storage locations,
+and values cross by copy (`Clone`) so the executor retains no references to client memory.
+Secret values (`api.GraphRequest.Secrets`) are the single exception—never serialized to JSON
+so plaintext secrets remain strictly in memory within the client process and never cross a network transport.
 
 ```mermaid
 classDiagram
@@ -63,25 +64,26 @@ so the client renders diagnostics against its own graph via `Describe`.
 
 ## Job types
 
-Every long-running operation on an executor is submitted as a job, watched for progress events, and terminated by a
-final `api.Outcome`:
+Every long-running operation on an executor is submitted as a job, watched for progress events,
+and terminated by a final `api.Outcome`:
 
 - **Graph job** (`GraphRequest`): resolves base pulls and builds requested targets in dependency order.
-- **Push job** (`PushRequest`): pushes a built image from the executor's storage to a destination registry using
-  executor credentials.
-- **Publication job** (`PublishRequest`): runs [two-phase publication](container-builds.md#publications)—uploading all
-  images by digest first, then writing and verifying tags.
-- **Export job** (`ExportRequest`): writes a built image's layers and manifest as blobs into the content store so the
-  client finish phase can load it into Docker or write an OCI archive.
+- **Push job** (`PushRequest`): pushes a built image from the executor's storage to a destination registry
+  using executor credentials.
+- **Publication job** (`PublishRequest`):
+  runs [two-phase publication](container-builds.md#publications)—uploading all images by digest first,
+  then writing and verifying tags.
+- **Export job** (`ExportRequest`): writes a built image's layers and manifest as blobs into the content store
+  so the client finish phase can load it into Docker or write an OCI archive.
 - **Prune job** (`Prune`): clears cached artifacts, rejected if any other job is active.
 
-Modeling delivery operations as jobs lets them execute where container images live while reusing the same event
-streaming, cancellation, and error reporting machinery.
+Modeling delivery operations as jobs lets them execute where container images live
+while reusing the same event streaming, cancellation, and error reporting machinery.
 
 ## Local build sequence
 
-The following sequence diagram traces a complete local `vamos load app` command across `cli`, `load`, the content
-store, `run.Local`, `sched.Scheduler`, `localRunner`, and `finish`.
+The following sequence diagram traces a complete local `vamos load app` command
+across `cli`, `load`, the content store, `run.Local`, `sched.Scheduler`, `localRunner`, and `finish`.
 
 ```mermaid
 sequenceDiagram
@@ -134,5 +136,6 @@ sequenceDiagram
     cli->>exec: Release(job)
 ```
 
-How `sched.Scheduler` traverses the graph, shares attempts across concurrent jobs, and manages job lifecycles and
-event buffers is detailed next in [Scheduling and concurrency](scheduling.md).
+How `sched.Scheduler` traverses the graph, shares attempts across concurrent jobs,
+and manages job lifecycles and event buffers
+is detailed next in [Scheduling and concurrency](scheduling.md).

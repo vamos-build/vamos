@@ -5,43 +5,43 @@ description: "Platform selection and emulation, multi-platform indexes, and deli
 
 This document describes how Vamos chooses execution platforms and emulation, handles multi-platform indexes,
 and delivers completed images and task outputs to their destinations in a standalone local build.
-Remote delivery over a shared cache registry and worker platform pools are covered in
-[Remote execution](remote-execution.md).
+Remote delivery over a shared cache registry and worker platform pools are covered
+in [Remote execution](remote-execution.md).
 
 ## Platforms and emulation
 
 Vamos distinguishes between two platforms throughout configuration, execution, and delivery:
 
-- The **execution platform** (`EXEC_PLATFORM`) is the OS and architecture of the machine executing build commands
-  natively.
+- The **execution platform** (`EXEC_PLATFORM`) is the OS and architecture of the machine
+  executing build commands natively.
 - The **target platform** is the OS and architecture of the image or artifact being produced.
 
 This separation supports three ways of building a target:
 
-- **Native build**: a layer or task runs on the execution platform without emulation and produces an artifact for that
-  same platform (for example, a C/C++ compiler running on `linux/amd64` to build a `linux/amd64` binary).
-- **Emulated build**: a layer or task runs on the execution platform under emulation to produce an artifact for a
-  different platform when its tools cannot cross-compile (for example, running `apt-get` inside a `linux/arm64` image
-  on an `amd64` host).
-- **Cross-compilation**: a task configured with `platform = EXEC_PLATFORM` runs natively on the execution platform
-  without emulation and uses a cross-compiler (such as Go or C/C++, as in
-  [golang-cli/BUILD](../../examples/golang-cli/BUILD)) to produce outputs for a different target platform, which a
-  target-platform layer then adds.
+- **Native build**: a layer or task runs on the execution platform without emulation
+  and produces an artifact for that same platform
+  (for example, a C/C++ compiler running on `linux/amd64` to build a `linux/amd64` binary).
+- **Emulated build**: a layer or task runs on the execution platform under emulation
+  to produce an artifact for a different platform when its tools cannot cross-compile
+  (for example, running `apt-get` inside a `linux/arm64` image on an `amd64` host).
+- **Cross-compilation**:
+  a task configured with `platform = EXEC_PLATFORM` runs natively on the execution platform without emulation
+  and uses a cross-compiler (such as Go or C/C++, as in [golang-cli/BUILD](../../examples/golang-cli/BUILD))
+  to produce outputs for a different target platform, which a target-platform layer then adds.
 
 ### Local execution and emulation
 
-In a standalone local build, the executor offers only the host's own platform, so `EXEC_PLATFORM` is always the host
-platform (unless `--exec-platform` asks for another platform, which is refused).
-Because there is only one machine, each action runs locally according to its target platform and whether it executes
-commands:
+In a standalone local build, the executor offers only the host's own platform,
+so `EXEC_PLATFORM` is always the host platform (unless `--exec-platform` asks for another platform, which is refused).
+Because there is only one machine,
+each action runs locally according to its target platform and whether it executes commands:
 
 - **Host target platform**: runs natively.
-- **Foreign target platform, no commands** (for example, an `add()`-only layer): assembles the image directly without
-  emulation.
-- **Foreign target platform, with commands**: runs under `binfmt_misc` emulation and records emulation in
-  `Provenance`.
-  The local executor does not require `--emulate` opt-in, running foreign commands whenever a kernel emulator handler
-  is available.
+- **Foreign target platform, no commands** (for example, an `add()`-only layer):
+  assembles the image directly without emulation.
+- **Foreign target platform, with commands**: runs under `binfmt_misc` emulation and records emulation in `Provenance`.
+  The local executor does not require `--emulate` opt-in,
+  running foreign commands whenever a kernel emulator handler is available.
 
 In a local build, the executor offers the host's own platform, so the host platform is selected automatically.
 
@@ -63,8 +63,8 @@ execution relies on the Linux kernel's `binfmt_misc` facility.
 
 `binfmt_misc` handlers belong to the host kernel rather than individual containers:
 
-- Handlers registered with the `F` (fix-binary) flag—including those registered by Docker Desktop
-  and `tonistiigi/binfmt`—open the emulator binary at registration time.
+- Handlers registered with the `F` (fix-binary) flag—including those registered
+  by Docker Desktop and `tonistiigi/binfmt`—open the emulator binary at registration time.
   They execute foreign binaries inside any container without mounting `/proc/sys/fs/binfmt_misc`
   and without copying the emulator binary into the container filesystem.
 - Handlers registered without the `F` flag resolve the emulator path inside the container executing the binary,
@@ -72,8 +72,8 @@ execution relies on the Linux kernel's `binfmt_misc` facility.
 
 Mounting `/proc/sys/fs/binfmt_misc` inside a container exposes only administrative registration files;
 it does not resolve `exec format error` failures.
-For Docker Desktop's bundled QEMU setup, see Docker's
-[multi-platform emulation guide](https://docs.docker.com/build/building/multi-platform/#qemu).
+For Docker Desktop's bundled QEMU setup,
+see Docker's [multi-platform emulation guide](https://docs.docker.com/build/building/multi-platform/#qemu).
 On Apple silicon macOS hosts, Rosetta provides hardware-assisted `x86_64` emulation through Docker Desktop's VM.
 
 ## Artifact delivery
@@ -94,27 +94,27 @@ flowchart LR
     task(["task result"]) --> files["read tree from<br/>content store"] --> fdest[/"local directory"/]
 ```
 
-- For `load` and `save`, the local executor runs an **export job** that writes the image's layers and manifest
-  as blobs into the content store.
-  Finish reads them through an OCI layout and writes a Docker-format tarball (`docker-archive`, importable by
-  `docker load`):
+- For `load` and `save`,
+  the local executor runs an **export job** that writes the image's layers and manifest as blobs into the content store.
+  Finish reads them through an OCI layout
+  and writes a Docker-format tarball (`docker-archive`, importable by `docker load`):
   `vamos save` stages the tarball beside the destination and renames it into place,
   while `vamos load` writes a temporary tarball first and sends it to the Docker daemon with the Docker client
   (so `$DOCKER_HOST`, `$DOCKER_CERT_PATH`, and `$DOCKER_TLS_VERIFY` work uniformly).
 - For `push` and `publish`, delivery normally runs as a job on the executor using the executor's registry credentials.
-  Passing `--push-from=client` moves delivery into the finish phase instead, using the client's credentials and
-  local registry settings (`--tls-verify`).
-- For task outputs, finish reads the output file tree directly from the content store and installs it into the
-  target directory.
+  Passing `--push-from=client` moves delivery into the finish phase instead,
+  using the client's credentials and local registry settings (`--tls-verify`).
+- For task outputs, finish reads the output file tree directly from the content store
+  and installs it into the target directory.
 
-In remote execution, workers push built layers to a shared cache registry and the coordinator does not run export
-jobs; finish reads directly from that registry.
+In remote execution, workers push built layers to a shared cache registry and the coordinator does not run export jobs;
+finish reads directly from that registry.
 See [Remote execution](remote-execution.md#image-locations-and-delivery).
 
 ### Publications
 
-Publication delivers one or more images across two phases so destination tags are never modified until every image's
-content has been uploaded:
+Publication delivers one or more images across two phases
+so destination tags are never modified until every image's content has been uploaded:
 
 ```mermaid
 sequenceDiagram
@@ -171,12 +171,14 @@ stateDiagram-v2
 - **Preflight** checks destination permissions before extracting files.
 - **Prepare** stages the extracted tree in a temporary sibling directory beside the destination.
 - **Install** swaps the staged directory into place using atomic directory exchange (`exchange`).
-  On filesystems that do not support atomic exchange (`EINVAL`), it falls back to a two-step rename that moves the
-  existing directory aside first, leaving the destination path briefly absent.
+  On filesystems that do not support atomic exchange (`EINVAL`),
+  it falls back to a two-step rename that moves the existing directory aside first,
+  leaving the destination path briefly absent.
 - **Cleanup** deletes replaced files; cleanup errors emit warnings without failing the command.
 
 ### Host and container path mapping
 
-Path translation rules across host filesystems and container chroots during source capture, checkout, and task output
-extraction—including symlink handling, permission masking, and traversal bounds—are owned by the symbol comments of
-`cache.Checkout`, `fileset.Walk`, `targetState.addSource`, and `collectOutput`.
+Path translation rules across host filesystems and container chroots
+during source capture, checkout, and task output extraction—including symlink handling, permission masking,
+and traversal bounds—are owned by the symbol comments
+of `cache.Checkout`, `fileset.Walk`, `targetState.addSource`, and `collectOutput`.

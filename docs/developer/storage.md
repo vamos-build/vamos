@@ -30,8 +30,9 @@ flowchart LR
     finish["finish (client)"] -- "reads" --> content
 ```
 
-Three stores hold managed, content-addressed or indexed build state that Vamos verifies and references from action
-results; the fourth holds unmanaged scratch directories for build speed:
+Three stores hold managed, content-addressed or indexed build state
+that Vamos verifies and references from action results;
+the fourth holds unmanaged scratch directories for build speed:
 
 - The **content store** is a content-addressed object store holding immutable blobs keyed by sha256 digest:
   serialized graphs, captured source trees, task output trees, build logs, and exported image blobs.
@@ -40,8 +41,8 @@ results; the fourth holds unmanaged scratch directories for build speed:
 - The **container store** is the executor's buildah storage holding container layer filesystems and images.
 - **[Tool caches](#tool-caches)** are unmanaged, mutable directories kept between builds and bind-mounted into
   `run()` steps (such as Go's build cache).
-  Nothing in a tool cache is content-addressed, verified, or referenced by any key, record, or image, so any executor
-  can safely supply an empty directory instead.
+  Nothing in a tool cache is content-addressed, verified, or referenced by any key, record, or image,
+  so any executor can safely supply an empty directory instead.
 
 Record metadata alone cannot guarantee that referenced image layers or blobs remain intact on disk.
 Content is verified against its digest as it is read:
@@ -114,8 +115,8 @@ Secret handling keeps plaintext values completely out of keys and persistent sto
 - During execution, the runner writes each secret to a process-private temporary file,
   mounts it into the buildah container, and unlinks it immediately after the step completes.
 
-Each `ActionResult` also records a `cache.Provenance` describing the host platform, isolation mode,
-capabilities, Vamos version, emulation flag, and run timing.
+Each `ActionResult` also records a `cache.Provenance`
+describing the host platform, isolation mode, capabilities, Vamos version, emulation flag, and run timing.
 Provenance is kept for diagnostics and excluded from action keys to prevent cache fragmentation.
 
 ### Reproducible timestamps
@@ -137,8 +138,8 @@ formatted as `<cache-repository>:<image ID>`, keeping buildah's internal store I
 Because external tools can reassign tags in container storage, `run` validates every cached image before reuse:
 it confirms that the tag points to the expected image ID
 and that stored layers match the digests in the image configuration.
-If validation fails—including for partial pulls left by `insecure_allow_unpredictable_image_contents` in
-`storage.conf`—the cached result is treated as a miss.
+If validation fails—including for partial pulls left by `insecure_allow_unpredictable_image_contents`
+in `storage.conf`—the cached result is treated as a miss.
 
 ## Lockfile pins and repository tags
 
@@ -166,23 +167,26 @@ flowchart TD
 ```
 
 Each platform instance in `cache.TagInstance` records the image ID, platform, timestamp epoch, and storage locations.
-When a cached instance is complete and the backend `Checker` accepts it—locally, confirming the image still exists
-in container storage—`Scheduler.resolve` returns immediately without contacting any registry.
-Within a single job, `Scheduler.resolve` pins the tag's multi-platform index manifest so all platform variants
-resolve from the same index even if the upstream tag moves mid-build.
-Before accepting a local image, the runner verifies it matches both the recorded manifest digest
-and the requested architecture.
+When a cached instance is complete and the backend `Checker` accepts it—locally,
+confirming the image still exists in container storage—`Scheduler.resolve` returns immediately
+without contacting any registry.
+Within a single job, `Scheduler.resolve` pins the tag's multi-platform index manifest
+so all platform variants resolve from the same index even if the upstream tag moves mid-build.
+Before accepting a local image,
+the runner verifies it matches both the recorded manifest digest and the requested architecture.
 
 Cache invalidation is independent of tag resolution:
-`--rebuild` re-runs only the requested target roots and their index members (leaving dependencies able to reuse cached
-results and without re-resolving base pulls), while `vamos update` refreshes `vamos.lock` against upstream registries.
+`--rebuild` re-runs only the requested target roots and their index members
+(leaving dependencies able to reuse cached results and without re-resolving base pulls),
+while `vamos update` refreshes `vamos.lock` against upstream registries.
 
 ## Target history
 
-When a layer or task misses the cache, Vamos can explain *why* it missed by comparing the current action against the
-target's recent builds.
-For every configured layer and task in a named workspace, the record store keeps a `cache.History` record keyed by
-`sched.HistoryName` (the digest of workspace name and `graph.Node.Target`).
+When a layer or task misses the cache,
+Vamos can explain *why* it missed by comparing the current action against the target's recent builds.
+For every configured layer and task in a named workspace,
+the record store keeps a `cache.History` record keyed by `sched.HistoryName`
+(the digest of workspace name and `graph.Node.Target`).
 
 ### Explaining a cache miss
 
@@ -199,32 +203,34 @@ On a cache miss, `sched.attribute` classifies the cause in priority order:
 
 ### What a record stores
 
-Each `cache.History` record stores recent actions most-recent-first (each action key at most once), along with what
-supplied each input and the source file trees shared across entries by tree digest.
-Because a history record stores its own summary and references no content-store blobs, it survives cache prunes
-alongside tag records (`ClearResults` leaves `history/` untouched; `PruneHistory` drops only records unused for 100
-days).
+Each `cache.History` record stores recent actions most-recent-first (each action key at most once),
+along with what supplied each input and the source file trees shared across entries by tree digest.
+Because a history record stores its own summary and references no content-store blobs,
+it survives cache prunes alongside tag records
+(`ClearResults` leaves `history/` untouched; `PruneHistory` drops only records unused for 100 days).
 
-To keep cache hits fast, the record encodes its small header—`Newest` (the most recent entry's fingerprint) and `Used`
-(when it was last used)—ahead of the entry list:
+To keep cache hits fast, the record encodes its small header—`Newest` (the most recent entry's fingerprint)
+and `Used` (when it was last used)—ahead of the entry list:
 
-- **On a miss**: the scheduler reads the full history once to attribute the miss, then appends the new entry after the
-  target succeeds.
-- **On a hit**: the scheduler reads only the header, skipping entry decoding, and updates the record only if the hit's
-  fingerprint differs from `Newest` or `Used` is more than a week old (keeping `Used` fresh for retention).
+- **On a miss**: the scheduler reads the full history once to attribute the miss,
+  then appends the new entry after the target succeeds.
+- **On a hit**: the scheduler reads only the header, skipping entry decoding,
+  and updates the record only if the hit's fingerprint differs from `Newest` or `Used` is more than a week old
+  (keeping `Used` fresh for retention).
 
 ### Concurrency and size bounds
 
 Unlike action results and tag records, which are replaced whole, history records are appended to:
 
 - **Locking**: reads take no lock because updates publish via atomic rename of `history/<hex>`.
-  Writes (`AddHistory` and `PruneHistory`) take an in-process lock and a non-blocking exclusive `flock` on
-  `history/lock`, retrying for up to 10 seconds or until the context ends (`cache.Memory` uses its mutex).
+  Writes (`AddHistory` and `PruneHistory`) take an in-process lock
+  and a non-blocking exclusive `flock` on `history/lock`,
+  retrying for up to 10 seconds or until the context ends (`cache.Memory` uses its mutex).
   If a write cannot acquire the lock, only that history update fails—never the build target itself.
 - **Size cap**: each record is bounded to `cache.MaxHistorySize` (16 MiB).
-  `AddHistory` trims oldest entries until the record fits; if the newest entry still exceeds the budget, it keeps only
-  digests for its largest source trees, and skips storing an oversized entry altogether while still updating `Newest`
-  and `Used`.
+  `AddHistory` trims oldest entries until the record fits;
+  if the newest entry still exceeds the budget, it keeps only digests for its largest source trees,
+  and skips storing an oversized entry altogether while still updating `Newest` and `Used`.
 
 ## Tool caches
 
@@ -238,23 +244,25 @@ and no action key, record, or image references its contents.
   never what the cache holds, its workspace name, or its environment.
   Because a cache cannot change declared outputs, any executor can safely hand an attempt an empty directory
   (for example under `--no-tool-caches`).
-- **Isolation**: Persistent caches are partitioned by workspace, canonical label, numeric owner/group and ID mapping
-  (so directories are never `chown`ed), and environment—the image ID of the mount's base image (or target platform
-  on `scratch`), preventing tools like cgo from reusing state built against a different base image.
+- **Isolation**: Persistent caches are partitioned by workspace, canonical label,
+  numeric owner/group and ID mapping (so directories are never `chown`ed),
+  and environment—the image ID of the mount's base image (or target platform on `scratch`),
+  preventing tools like cgo from reusing state built against a different base image.
   See [On-disk layout](#on-disk-layout) for the exact path layout.
-- **Lifetime**: Persistent caches grow across builds until pruned; temporary empty caches are discarded when their
-  attempt ends.
+- **Lifetime**: Persistent caches grow across builds until pruned;
+  temporary empty caches are discarded when their attempt ends.
   Directory creation, atomic repair, and container mount-path validation are owned by [run](../../internal/run/doc.go).
 
-Worker tool caches and coordinator cache epochs are described in
-[Remote execution](remote-execution.md#tool-caches-on-workers-and-cache-epochs).
+Worker tool caches and coordinator cache epochs are described
+in [Remote execution](remote-execution.md#tool-caches-on-workers-and-cache-epochs).
 
 ## Pruning and local locking
 
 Pruning removes action results, content blobs, cached layer images, and standalone tool caches.
 It preserves resolved tag records, pulled base images (whose cache-repository tag is restored on the next resolve),
-and recently used target history: `PruneHistory` deletes only history records whose `Used` timestamp is older than
-`cache.HistoryRetention` (100 days), continuing past individual deletion errors.
+and recently used target history:
+`PruneHistory` deletes only history records whose `Used` timestamp is older than `cache.HistoryRetention` (100 days),
+continuing past individual deletion errors.
 Because reuse updates `Used` at least weekly, any target built or reused within 90 days keeps its history.
 
 `cache.Directory` does not use a process-wide build lock or multi-resource transactions,
@@ -276,17 +284,17 @@ sequenceDiagram
     Prune->>Prune: rename tool-caches aside, wipe store and cached images
 ```
 
-- Regular builds hold a shared lock from source capture through finish, ensuring pruning never deletes a mounted
-  tool cache or in-use blob.
-- Pruning upgrades to an exclusive lock without waiting; if any build holds a shared lock (or any executor job is
-  running), prune fails immediately.
+- Regular builds hold a shared lock from source capture through finish,
+  ensuring pruning never deletes a mounted tool cache or in-use blob.
+- Pruning upgrades to an exclusive lock without waiting;
+  if any build holds a shared lock (or any executor job is running), prune fails immediately.
   Likewise, a build starting during a prune fails immediately.
-- Under the exclusive lock, a standalone prune renames `tool-caches/` aside and removes it after downgrading back to
-  a shared lock, counting each removed leaf directory.
+- Under the exclusive lock, a standalone prune renames `tool-caches/` aside
+  and removes it after downgrading back to a shared lock, counting each removed leaf directory.
 
 Kernel file locks work only on a single host.
-For distributed pruning across a coordinator, clients, and workers, see
-[Remote execution](remote-execution.md#generation-fenced-pruning).
+For distributed pruning across a coordinator, clients, and workers,
+see [Remote execution](remote-execution.md#generation-fenced-pruning).
 
 ## Interfaces and on-disk layout
 
@@ -409,5 +417,5 @@ so persisting `/var/lib/containers` preserves both container layers and build me
 └── generation                           monotonic prune counter
 ```
 
-All blob and record writes stage temporary files under `tmp/` (or `.tmp-` siblings for tool caches) and publish via
-atomic rename so concurrent readers never observe partial files.
+All blob and record writes stage temporary files under `tmp/` (or `.tmp-` siblings for tool caches)
+and publish via atomic rename so concurrent readers never observe partial files.

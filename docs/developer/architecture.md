@@ -3,8 +3,9 @@ title: "Architecture"
 description: "The three build phases, target kinds, target identity across phases, and the client/executor boundary."
 ---
 
-This document introduces Vamos's top-level architecture: the three phases of a command, the kinds of targets a build
-produces, how target identity changes between phases, and how the client and executor are separated.
+This document introduces Vamos's top-level architecture:
+the three phases of a command, the kinds of targets a build produces, how target identity changes between phases,
+and how the client and executor are separated.
 
 Vamos evaluates Starlark `BUILD` projects and builds OCI container images using the buildah library directly.
 It does not generate Dockerfiles or invoke Docker or buildah command-line executables to build targets:
@@ -44,21 +45,22 @@ flowchart LR
 
 Load produces the build plan in four stages before handing off to the executor:
 
-1. **Declare**: lazily evaluates each needed `BUILD` file to record its target declarations without resolving
-   dependencies yet.
-   Packages and targets not transitively required by the command are never loaded; the single workspace-wide scan is
-   `vamos update`, which traverses all packages to refresh lockfile pins.
-2. **Configure**: evaluates each reachable target under each [configuration](../user/reference/configuration.md)—its
-   target platform and parameter values (for example, `linux/amd64` vs `linux/arm64`, or different `params` passed
-   through `dep()`).
-   Evaluating a target's attributes under a configuration reveals its dependencies, loading referenced `BUILD` files on
-   demand.
-3. **Lower**: turns each configured target into a plain-data node in the serialized execution graph, attaching any
-   pinned base image digests from `vamos.lock`.
-4. **Capture**: reads every `glob()`'s matched files from disk, stores them as immutable file trees in the content
-   store, and records only each tree's content digest in the graph.
-   Because `add()` steps read only these load-time snapshots, editing a file mid-build does not affect a running build
-   or break the match between action keys and executed inputs.
+1. **Declare**: lazily evaluates each needed `BUILD` file to record its target declarations
+   without resolving dependencies yet.
+   Packages and targets not transitively required by the command are never loaded;
+   the single workspace-wide scan is `vamos update`, which traverses all packages to refresh lockfile pins.
+2. **Configure**: evaluates each reachable target
+   under each [configuration](../user/reference/configuration.md)—its target platform and parameter values
+   (for example, `linux/amd64` vs `linux/arm64`, or different `params` passed through `dep()`).
+   Evaluating a target's attributes under a configuration reveals its dependencies,
+   loading referenced `BUILD` files on demand.
+3. **Lower**: turns each configured target into a plain-data node in the serialized execution graph,
+   attaching any pinned base image digests from `vamos.lock`.
+4. **Capture**: reads every `glob()`'s matched files from disk,
+   stores them as immutable file trees in the content store,
+   and records only each tree's content digest in the graph.
+   Because `add()` steps read only these load-time snapshots,
+   editing a file mid-build does not affect a running build or break the match between action keys and executed inputs.
 
 The serialized graph and the content store form the boundary between load and run.
 No Starlark values, open file descriptors, or in-memory loader structures cross to the executor,
@@ -85,8 +87,9 @@ flowchart LR
     loadk ~~~ runk
 ```
 
-- A **`glob`** is evaluated during load: its matched files are stored in the content store and referenced in the graph
-  solely by content hash, so the executor never reads the workspace.
+- A **`glob`** is evaluated during load:
+  its matched files are stored in the content store and referenced in the graph solely by content hash,
+  so the executor never reads the workspace.
 - A **`pull`** resolves and caches an upstream base image in the container store.
 - A **`layer`** builds a container filesystem layer and saves the resulting image in the container store.
 - A **`task`** runs commands in an ephemeral container, discards the container when done,
@@ -109,8 +112,8 @@ as detailed in [Storage and identity](storage.md#identities).
 ## Client and executor
 
 By default, the client runs the executor in-process.
-Even within one process, the client talks to the executor only through the `api.Executor` interface
-and the `cache.ContentStore` interface.
+Even within one process,
+the client talks to the executor only through the `api.Executor` interface and the `cache.ContentStore` interface.
 
 ```mermaid
 flowchart TB
@@ -144,5 +147,5 @@ without changing how loading, scheduling, or delivery are modeled:
   which runs the same `sched` engine over a pool of worker nodes.
 
 The core design pages that follow describe single-machine execution.
-Distributed execution and every way it extends or differs from local execution are covered together in
-[Remote execution](remote-execution.md).
+Distributed execution and every way it extends or differs from local execution
+are covered together in [Remote execution](remote-execution.md).
