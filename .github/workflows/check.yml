@@ -1,0 +1,127 @@
+# Checks every pull request and every push to main with scripts/check's default tier:
+# build, golangci-lint, markdownlint-cli2, buildifier, govulncheck and the short tests, which skip image builds.
+# It runs in Fedora, as the devcontainer does, with the devcontainer's versions of the tools it needs,
+# and Helm, without which the chart's scenarios skip; change them here when .devcontainer/Dockerfile changes them.
+# The full tier, which builds images with buildah, needs root, a privileged container and a volume for
+# /var/lib/containers, and still runs in the devcontainer only; see .agents/kb/testing.md.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the check of the last one.
+# Each run of a push to main has a group of its own, so that every merge is checked to the end:
+# a group holds one pending run, and a newer one would cancel it even without cancel-in-progress.
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOLANGCI_LINT_VERSION: 2.15.0
+  GOLANGCI_LINT_SHA256: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+  BUILDIFIER_VERSION: 10.2.0
+  BUILDIFIER_SHA256: 470844069d710d0b7740e55007071c63e4d00be89a833dce5d1a91790e84dc28
+  GOVULNCHECK_VERSION: v1.9.0
+  MARKDOWNLINT_CLI2_VERSION: 0.24.1
+  CACHE_PATHS: |
+    ~/go/pkg/mod
+    ~/.cache/go-build
+    ~/.cache/golangci-lint
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    container: fedora:45
+    timeout-minutes: 30
+    # Bash named here runs each step with pipefail, which the default shell doesn't set.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Fedora's Go, with the gpgme and btrfs headers that buildah's cgo needs under the default build tags,
+      # containers-common for the image policy that the push and publish tests read,
+      # and helm for the chart's scenarios.
+      # gcc, binutils, glibc-devel and kernel-headers come with Go and the headers, but are named,
+      # since the cache key below requires them.
+      - run: |
+          dnf -y install \
+            binutils \
+            btrfs-progs-devel \
+            containers-common \
+            findutils \
+            gcc \
+            git \
+            glibc-devel \
+            golang \
+            gpgme-devel \
+            helm \
+            kernel-headers \
+            nodejs26-npm \
+            tar \
+            && dnf clean all
+
+      - uses: actions/checkout@v7
+
+      # The workspace belongs to the runner's user, not the container's root,
+      # and Go's VCS stamping refuses a repository that another user owns.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Go's build cache misses a change to the C headers and libraries that cgo builds against,
+      # and to the assembler and linker that gcc runs, so the caches are kept apart for each set of Fedora's Go, gcc,
+      # binutils, kernel and glibc headers and -devel packages, which hold every header that cgo could include,
+      # as Vamos keeps its tool caches apart for each environment image:
+      # an update to any of them starts the caches empty.
+      # golangci-lint's cache needs no part in the key: it keys its results by its own version and settings.
+      - id: toolchain
+        run: |
+          version=$(go env GOVERSION)
+          rpm -q golang gcc binutils kernel-headers glibc-devel
+          packages=$(rpm -qa --qf '%{NEVRA}\n' golang gcc binutils kernel-headers 'glibc-headers-*' '*-devel' | sort)
+          hash=$(printf '%s\n' "$packages" | sha256sum | cut -c1-16)
+          echo "key=$version-$hash" >> "$GITHUB_OUTPUT"
+
+      # Go's module and build caches, and golangci-lint's, keyed by the toolchain, go.sum and the commit.
+      # A cache is never overwritten, so each push to main saves its own, below, and every run restores the latest
+      # that matches. Pull requests only restore, so that their copies don't push main's out of the cache's quota.
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CACHE_PATHS }}
+          key: check-${{ steps.toolchain.outputs.key }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            check-${{ steps.toolchain.outputs.key }}-${{ hashFiles('go.sum') }}-
+            check-${{ steps.toolchain.outputs.key }}-
+
+      # golangci-lint's and buildifier's checksums are the devcontainer's, for the runner's amd64.
+      - run: |
+          name=golangci-lint-$GOLANGCI_LINT_VERSION-linux-amd64
+          curl -fsSL -o /tmp/golangci-lint.tar.gz \
+            "https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_LINT_VERSION/$name.tar.gz"
+          echo "$GOLANGCI_LINT_SHA256  /tmp/golangci-lint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/golangci-lint.tar.gz -C /usr/local/bin --strip-components=1 "$name/golangci-lint"
+          rm /tmp/golangci-lint.tar.gz
+          curl -fsSL -o /usr/local/bin/buildifier \
+            "https://github.com/bazel-contrib/buildtools/releases/download/v$BUILDIFIER_VERSION/buildifier-linux-amd64"
+          echo "$BUILDIFIER_SHA256  /usr/local/bin/buildifier" | sha256sum -c -
+          chmod 755 /usr/local/bin/buildifier
+          GOBIN=/usr/local/bin go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+          npm install -g --min-release-age=14 --no-fund --no-audit "markdownlint-cli2@$MARKDOWNLINT_CLI2_VERSION"
+
+      # The restored build cache holds test results too, which Go reuses while a test's binary, flags,
+      # and the files and variables it read stay the same: even when TestImportRules's `go list`
+      # would see other imports, or a probe would find a capability that the run that cached it lacked.
+      # Compiled packages stay.
+      - run: go clean -testcache
+
+      - run: scripts/check
+
+      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CACHE_PATHS }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}

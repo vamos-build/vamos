@@ -3,15 +3,22 @@
 Run from the repository root in the [development environment](development.md):
 
 ```sh
-scripts/check              # build, lint, markdownlint, govulncheck, then go test -short ./..., which skips image builds
+scripts/check              # build, lint, markdownlint, buildifier, govulncheck, then go test -short ./...,
+                           # which skips image builds
 scripts/check full         # then go test ./..., with real buildah; needs root and network
 ```
+
+The [check workflow](../../.github/workflows/check.yml) runs `scripts/check` on every pull request and push to main,
+in Fedora with the devcontainer's versions of the tools it needs and Helm, for the chart's short scenarios;
+the full tier runs only in the devcontainer.
 
 Lint is golangci-lint, which runs `go vet`, `gofmt` and the linters [.golangci.yml](../../.golangci.yml) enables.
 Fix what it reports rather than suppressing it;
 a `//nolint:<linter>` needs a comment saying why the finding is wrong there.
 markdownlint-cli2 checks every Markdown file against [.markdownlint-cli2.jsonc](../../.markdownlint-cli2.jsonc);
 see [documentation.md](documentation.md) for the conventions it enforces.
+buildifier checks the format of every `BUILD`, `BUILD.vms`, `WORKSPACE` and `.star` file, and the warnings that
+[.buildifier.json](../../.buildifier.json) enables; [development.md](development.md) shows how to fix them.
 govulncheck fails only for a known vulnerability that Vamos's code can reach;
 fix one by updating the module, under the update-dependencies skill's policy.
 
@@ -23,9 +30,13 @@ Run the full suite before finishing changes to building, committing or destinati
 Run [smoke-checks.md](smoke-checks.md) for changes to building, destinations, examples or the Dockerfile;
 automated tests do not execute the built binary, example projects or release Dockerfile.
 Changes to `install.sh` or the [release workflow](../../.github/workflows/release.yml) need
-[smoke check 11](smoke-checks.md), which runs `shellcheck`, and `actionlint` for the workflow,
+[smoke check 11](smoke-checks.md), which runs `shellcheck`, and `actionlint` for the release workflow,
 whose two SC2046 warnings on the merge job's deliberate word splitting are expected;
-the workflow itself runs only in a release.
+the release workflow runs only in a release.
+Changes to the check workflow need `actionlint`, then a run on a pull request whose job log shows that each step's
+setup worked; it restores main's Go caches by prefix when main has saved one for the same toolchain, and saves nothing.
+A change to how it caches also needs a push to main after it, whose log shows the caches saved under the new commit,
+and a pull request after that, whose log shows them restored.
 Changes to the Helm chart need `helm lint --strict remote/helm/vamos`, its rendering checked with
 `helm template vamos remote/helm/vamos | kubeconform -strict -summary`, for the defaults and for any values the change
 adds, and the chart's checks in [smoke-checks.md](smoke-checks.md#kubernetes) on kind.

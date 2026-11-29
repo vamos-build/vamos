@@ -57,8 +57,8 @@ func newSpanMetrics(meter metric.Meter) (*spanMetrics, error) {
 	m.duration = histogram("vamos.attempts.duration", "s", "How long attempts ran on a worker, a try each, "+
 		"from the encode of its assignment; a try the coordinator never sent isn't counted.", durationBuckets)
 	m.cpu = histogram("vamos.attempts.cpu", "s", "The CPU time attempts used, a try each.", durationBuckets)
-	m.memory = histogram("vamos.attempts.memory.peak", "By", "The peak memory attempts used, a try each.",
-		memoryBuckets)
+	m.memory = histogram("vamos.attempts.memory.peak", "By",
+		"The peak memory charged to attempts' cgroups, page cache included, a try each.", memoryBuckets)
 	m.jobs = histogram("vamos.jobs.duration", "s", "How long jobs took, a run each.", durationBuckets)
 	m.hits = counter("vamos.cache.hits", "Targets whose cached result was reused.")
 	m.misses = counter("vamos.cache.misses", "Targets that had to run, by why.")
