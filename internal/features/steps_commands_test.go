@@ -2,6 +2,7 @@ package features
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +16,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/spf13/afero"
 	"github.com/vamos-build/vamos/internal/api"
+	"github.com/vamos-build/vamos/internal/cache"
 	"github.com/vamos-build/vamos/internal/graph"
+	vamosremote "github.com/vamos-build/vamos/internal/remote"
 	"github.com/vamos-build/vamos/internal/run"
 	"github.com/vamos-build/vamos/internal/testenv"
 	"go.podman.io/image/v5/docker/reference"
@@ -593,25 +596,52 @@ func (w *world) newDest() string {
 	return w.dest
 }
 
-// WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName sends the graph that WhenIShowTheGraph showed to a local executor
-// on the scenario's stores, as an API client, or a client older than workspace names, would: in a graph request that
-// names no workspace and asks for no empty tool caches. The job's failure, if it fails, is the command's error, and
-// each status it reports of targets a line of its standard output, "<nodes>: <status>". It stops the scenario if no
-// graph was shown, or the job can't be watched to its end.
-func (w *world) WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName() {
+// WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName sends the graph that WhenIShowTheGraph showed, as an API client, or
+// a client older than workspace names, would: in a graph request that names no workspace and asks for no empty tool
+// caches, to a local executor on the scenario's stores, or, given onTheCoordinator, which alone of the options it
+// takes, to that coordinator. The job's failure, if it fails, is the command's error; each status it reports of
+// targets is a line of its standard output, "<nodes>: <status>", and what its steps print follows as they print it, so
+// that their observations can be checked. It stops the scenario if no graph was shown, or the job can't be watched to
+// its end.
+func (w *world) WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName(options ...option) {
 	w.t.Helper()
 	if w.graph == nil {
 		w.t.Fatal(w.noGraph())
 	}
-	w.stdout, w.stderr, w.err = "", "", nil
-	local, err := run.NewLocal(w.stores.Options)
-	if err != nil {
-		w.t.Fatal(err)
+	c := w.apply("build", options)
+	coordinator := ""
+	for i, flag := range c.flags {
+		switch {
+		case flag == "--coordinator" && i+1 < len(c.flags):
+			coordinator = c.flags[i+1]
+		case flag == "--coordinator", i > 0 && c.flags[i-1] == "--coordinator":
+		default:
+			w.t.Fatalf("WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName takes onTheCoordinator alone, not %s", flag)
+		}
 	}
-	defer local.Close()
-	content, err := local.ContentStore()
-	if err != nil {
-		w.t.Fatal(err)
+	w.stdout, w.stderr, w.err = "", "", nil
+	var executor api.Executor
+	var content interface {
+		PutBytes(ctx context.Context, data []byte) (cache.Blob, error)
+	}
+	if coordinator != "" {
+		client, err := vamosremote.NewClient(coordinator)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		defer client.Close()
+		executor, content = client, client
+	} else {
+		local, err := run.NewLocal(w.stores.Options)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		defer local.Close()
+		store, err := local.ContentStore()
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		executor, content = local, store
 	}
 	ctx := w.t.Context()
 	blob, err := content.PutBytes(ctx, graph.Encode(w.graph))
@@ -622,24 +652,27 @@ func (w *world) WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	id, err := local.Submit(ctx, api.Request{Graph: &api.GraphRequest{
+	id, err := executor.Submit(ctx, api.Request{Graph: &api.GraphRequest{
 		Graph: blob, Version: w.graph.Version, Platform: platform,
 	}})
 	if err != nil {
 		w.err = err
 		return
 	}
-	var statuses strings.Builder
-	if err := local.Watch(ctx, id, 0, func(e api.Event) error {
-		if e.Kind == api.EventStatus {
-			fmt.Fprintf(&statuses, "%v: %s\n", e.Nodes, e.Status)
+	var stdout strings.Builder
+	if err := executor.Watch(ctx, id, 0, func(e api.Event) error {
+		switch e.Kind {
+		case api.EventStatus:
+			fmt.Fprintf(&stdout, "%v: %s\n", e.Nodes, e.Status)
+		case api.EventOutput:
+			stdout.Write(e.Data)
 		}
 		return nil
 	}); err != nil {
 		w.t.Fatalf("watching the job: %v", err)
 	}
-	w.stdout = statuses.String()
-	outcome, err := local.Result(ctx, id)
+	w.stdout = stdout.String()
+	outcome, err := executor.Result(ctx, id)
 	if err != nil {
 		w.t.Fatalf("reading the job's outcome: %v", err)
 	}

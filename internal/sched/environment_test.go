@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -275,16 +276,27 @@ func TestSchedulerHitWithoutEnvironment(t *testing.T) {
 	}
 }
 
-// TestRequestEncodesNoEnvironments checks that a request's environments never cross as JSON, as a worker's
-// assignment carries it, so that a decoded request has none.
-func TestRequestEncodesNoEnvironments(t *testing.T) {
-	req := Request{Action: &Action{Kind: KindTask}, Workspace: "com.acme.shop",
-		CacheEnvironments: map[string]string{"//:tool": "abc"}}
+// TestRequestEncodesEnvironments checks that a request's environments cross as JSON, as a worker's assignment carries
+// it, so that a worker that keeps caches keeps them apart as the job's own Runner would, and that its action's key is
+// the same on both sides, since the environments are no part of it.
+func TestRequestEncodesEnvironments(t *testing.T) {
+	envs := map[string]string{"//:tool": "abc", "//:other": "scratch/linux/amd64"}
+	req := Request{Action: &Action{Kind: KindTask, ToolCaches: []graph.ToolCache{{Path: "/tool", Label: "//:tool"}}},
+		Workspace: "com.acme.shop", CacheEnvironments: envs}
 	data, err := json.Marshal(req)
 	testenv.Must(t, err)
 	var decoded Request
 	testenv.Must(t, json.Unmarshal(data, &decoded))
-	if decoded.CacheEnvironments != nil || decoded.Workspace != "com.acme.shop" {
-		t.Errorf("%s decodes with environments %v; want none", data, decoded.CacheEnvironments)
+	if !maps.Equal(decoded.CacheEnvironments, envs) || decoded.Workspace != "com.acme.shop" {
+		t.Errorf("%s decodes with environments %v; want %v", data, decoded.CacheEnvironments, envs)
+	}
+	if got, want := decoded.Action.Key(), req.Action.Key(); got != want {
+		t.Errorf("the decoded action's key is %s; want %s", got, want)
+	}
+	// A request without environments, as a pull's resolve, encodes none.
+	data, err = json.Marshal(Request{Action: &Action{Kind: KindResolve}})
+	testenv.Must(t, err)
+	if strings.Contains(string(data), "cache_environments") {
+		t.Errorf("a request without environments encodes %s; want no cache_environments", data)
 	}
 }

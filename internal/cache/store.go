@@ -135,6 +135,12 @@ type RecordStore interface {
 	// Generation counts the times the results were cleared, kept with the records, so that a build captured
 	// against one generation can be refused once a prune has made another.
 	Generation(ctx context.Context) (uint64, error)
+	// CacheEpoch returns the current generation together with its cache epoch, a random ID in 32 lowercase hex digits,
+	// made for that generation the first time it is asked for and kept with the records, so that every prune, by any
+	// release, and every replaced store, give a new one, which names the tool caches that workers keep for it.
+	// An unreadable generation is returned as that error alone; with the generation confirmed but no epoch, it
+	// returns the generation and an error wrapping ErrNoCacheEpoch.
+	CacheEpoch(ctx context.Context) (generation uint64, epoch string, err error)
 
 	// History returns the target history named name, or nil if there is none that can be read.
 	// Histories are kept until PruneHistory removes them, even by ClearResults.

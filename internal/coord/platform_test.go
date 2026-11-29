@@ -345,8 +345,8 @@ func TestExpiredWorkerWakesPollers(t *testing.T) {
 
 	assigned := make(chan *remote.Assignment, 1)
 	go func() {
-		a, _ := p.NextAssignment(t.Context(), polling) // nil once the test ends
-		assigned <- a
+		body, _ := p.NextAssignment(t.Context(), polling) // nil once the test ends
+		assigned <- decodeAssignment(t, body)
 	}()
 	waitFor(t, func() bool {
 		p.mu.Lock()

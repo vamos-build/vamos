@@ -97,6 +97,8 @@ naming one, or changing it, reuses the target's result.
 To recover, first correct the environment.
 Then, if any configuration will still mount a cache directory that a wrongly kept target wrote into,
 such as the environment it named, close every other handle on the store and run a standalone `vamos prune`,
+or, for builds on a coordinator, `vamos prune --coordinator <url>`,
+after which every worker's attempts start with empty caches,
 confirming that it succeeds before building again, and stop there, since a prune removes the results too.
 Otherwise, wait for every attempt that builds the affected keys with a warm cache to finish,
 from any target or workspace that builds the same action, or cancel it and wait for it to exit,
@@ -105,7 +107,7 @@ Then rebuild each affected configuration with `--no-tool-caches --rebuild`, in d
 naming it as it is configured, with `--platform` and `--set`,
 since `--rebuild` forces only the targets named, and a dependency's label alone builds its default configuration.
 That replaces those results and leaves the cache as it was.
-Prefer the standalone prune when an affected configuration can't be named so,
+Prefer the prune when an affected configuration can't be named so,
 such as one whose list parameter holds an element with a comma, which `--set` would split,
 or when the attempts that wrote the stale results can't all be found.
 
@@ -154,13 +156,17 @@ so adding, moving or removing a mount reruns the target.
 
 **An executor may give any cache empty**, and a build must succeed either way.
 `vamos build` keeps each workspace's caches between builds on the machine it runs on.
-A coordinator's workers, and `vamos coordinator --local`, give every cache empty.
+A coordinator's worker keeps them only if it is started with `--tool-caches`,
+as [on a coordinator](#on-a-coordinators-workers) describes;
+other workers, and `vamos coordinator --local`, give every cache empty.
 `--no-tool-caches` gives each attempt that a build starts empty caches of its own,
 which its steps share and which are discarded when it finishes;
 a result made with a warm cache is still reused, as is an attempt of another build already running with one,
 and `--no-tool-caches --rebuild` reruns the named targets cold.
-[`vamos prune`](../cache.md#storage-and-pruning) deletes every workspace's caches,
+A standalone [`vamos prune`](../cache.md#storage-and-pruning) deletes every workspace's caches,
 though a prune of `vamos coordinator --local` leaves them.
+A prune of a coordinator deletes none itself: each worker that keeps caches starts them empty from its next
+assignment or registration, and only then sets the earlier ones aside and deletes them.
 
 Some tools can break the assertion:
 
@@ -177,6 +183,30 @@ Some tools can break the assertion:
   `vamos prune` repairs the cache, `--no-tool-caches` gets the attempts a build starts past it,
   though a target can still join another build's attempt that has the cache,
   and `--no-tool-caches --rebuild` reruns a named target cold.
+
+## On a coordinator's workers
+
+A worker started with [`vamos worker --tool-caches`](../cli/worker.md#tool-caches)
+keeps each workspace's caches beside its container store,
+kept apart by workspace, label, owner, group, ID mappings and environment as `vamos build` keeps them,
+and gives each attempt the cache that earlier attempts on the same worker left.
+Caches are the worker's own: an attempt on another worker of the pool finds its own worker's cache, or an empty one,
+and the coordinator doesn't steer attempts towards the worker that holds a warm one,
+so most attempts in a large pool start cold until each worker has warmed its own.
+After a [prune on the coordinator](../cache.md#storage-and-pruning), every worker's next attempts start with empty
+caches, whether or not the worker was running during the prune.
+A worker without `--tool-caches`, or one paired with a coordinator from before workers kept caches,
+gives every cache empty, and a pool whose workers differ builds every request the same way, only faster on some.
+An attempt whose request names no workspace, as an API client's may, or a name that breaks a workspace name's rules,
+is given every cache empty rather than failed, since the coordinator checks no names.
+A build that passes `--no-tool-caches` gets empty caches on every worker, but a target of it that joins another
+build's attempt already running on a worker with a warm cache gets that attempt's result, as `vamos build` does.
+
+Turning `--tool-caches` on trusts every client of the coordinator alike.
+Each client names its own workspace and nothing authenticates the name,
+so any client can write into any workspace's caches on those workers,
+and what a step reads from a cache may reach a result that every workspace reuses.
+Turn it on only where every client is trusted as much as the one you trust least.
 
 ## Workspaces and owners
 

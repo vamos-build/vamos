@@ -41,10 +41,11 @@ const (
 // Once ctx ends, the coordinator asks for a kill, or the lease can't be renewed in time, everything in the cgroup is
 // killed and the attempt's container removed, and only what the subprocess reported before the kill is reported, as
 // execute says.
-func (w *Worker) attempt(ctx context.Context, reg remote.Registration, a *remote.Assignment, assigned time.Time) {
+func (w *Worker) attempt(ctx context.Context, reg remote.Registration, a *remote.Assignment, assigned time.Time,
+	toolCacheRoot string) {
 	id := a.Attempt
 	kill := w.killer(id, killWait)
-	outcome, err := w.execute(ctx, reg, a, assigned, func() error { return kill(false) })
+	outcome, err := w.execute(ctx, reg, a, assigned, toolCacheRoot, func() error { return kill(false) })
 	if err != nil {
 		w.logf("attempt %s: %v", id, err)
 	}
@@ -87,10 +88,10 @@ func (w *Worker) killer(id string, wait time.Duration) func(remove bool) error {
 }
 
 // execute runs the subprocess of a and returns what it reported, or nil if it was killed or never started because
-// its lease couldn't be renewed; assigned is when the assignment arrived, and kill kills its processes, leaving their
-// cgroup to be read.
+// its lease couldn't be renewed; assigned is when the assignment arrived, toolCacheRoot where it keeps the workspace's
+// tool caches, "" for none, and kill kills its processes, leaving their cgroup to be read.
 func (w *Worker) execute(ctx context.Context, reg remote.Registration, a *remote.Assignment, assigned time.Time,
-	kill func() error) (*remote.AttemptReport, error) {
+	toolCacheRoot string, kill func() error) (*remote.AttemptReport, error) {
 	cgroup, err := w.contain.create(a.Attempt)
 	if err != nil {
 		return failed(err), nil
@@ -104,6 +105,7 @@ func (w *Worker) execute(ctx context.Context, reg remote.Registration, a *remote
 		CacheRepository: reg.CacheRepository,
 		PullThrough:     reg.PullThrough,
 		Trace:           a.Trace,
+		ToolCacheRoot:   toolCacheRoot,
 	})
 	if err != nil {
 		return failed(err), nil

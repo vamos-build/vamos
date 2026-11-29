@@ -16,7 +16,7 @@ Run the commands below from the repository root.
 | Service | Compose specifics |
 | --- | --- |
 | `coordinator` | Not privileged; a volume for `/var/lib/vamos`, which keeps its jobs too, so that a restart resumes them; its registry settings are the compose file's inline copy of `remote/registries.conf`, since a devcontainer path can't be mounted |
-| `worker` | Privileged, as buildah needs; an anonymous volume for its container store, a disposable cache; two replicas |
+| `worker` | Privileged, as buildah needs; an anonymous volume for its container store, a disposable cache, which also keeps its tool caches, as it runs with `--tool-caches`; two replicas |
 | `registry` | Deletion enabled, so a prune can remove tags; blob space returns only when the registry's garbage collection runs |
 | `hub-proxy` | Proxy mode refuses pushes (405) |
 

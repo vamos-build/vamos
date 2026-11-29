@@ -80,7 +80,7 @@ classDiagram
     class Workers["remote.Workers"] {
         <<interface>>
         +Register(info) Registration
-        +NextAssignment(worker) Assignment
+        +NextAssignment(worker) encoded Assignment
         +Heartbeat(attempt, beat) HeartbeatAnswer
         +Events(attempt, events)
         +Report(attempt, report)
@@ -105,7 +105,7 @@ classDiagram
     ContentStore <|.. Client
     Executor <|.. Coordinator
     Workers <|.. Coordinator
-    Workers <|.. WorkerClient
+    WorkerClient ..> Workers : calls, decoding each Assignment
     Server o-- Executor
     Server o-- ContentStore
     Server o-- Workers
@@ -217,11 +217,23 @@ Execution timing enforces strict ordering:
 
 ### Tool caches on workers
 
-A worker keeps no [tool cache](storage.md#tool-caches) between attempts: its runner keeps no cache root, so every
-attempt mounts empty directories of its own, made in a `tool-caches/` directory of its buildah container's directory,
-on the store's volume, and records each cache as given empty in its result's provenance.
-The coordinator asks for them empty in every task and layer it assigns, as `sched.Request.NoToolCaches`, so that what
-a worker is told matches what it does; a BUILD file that mounts caches builds the same on a coordinator, only slower.
+The coordinator passes on the client's `--no-tool-caches`, as `sched.Request.NoToolCaches`, with the workspace's name
+and each cache's environment, and each assignment carries the coordinator's cache epoch,
+unless the coordinator can't read it, the pool has read a newer generation since the attempt was queued,
+as a registration or another attempt does after a prune, or the assignment would not fit without leaving it out.
+Since a worker polls for one assignment at a time, and takes each one's epoch before it polls again,
+no worker is sent an epoch older than one it holds.
+A worker started with `--tool-caches` keeps each workspace's [tool caches](storage.md#workers-caches-and-cache-epochs)
+under the epoch: its assignment loop chooses each attempt's cache root in memory, which it passes to the subprocess as
+`run.AttemptInput.ToolCacheRoot`, and a cleanup loop of its own sets aside every other epoch,
+so that a prune on the coordinator gives every worker's caches empty from its next assignment or registration.
+The subprocess keeps caches there only for a request whose workspace name is valid.
+A worker without the flag gives its runner no cache root, so every attempt mounts empty directories of its own,
+made in a `tool-caches/` directory of its buildah container's directory, on the store's volume,
+and records each cache as given empty in its result's provenance;
+a BUILD file that mounts caches builds the same on a coordinator, only slower.
+When either the worker or the coordinator is from a release before cache epochs, every cache is given empty,
+as that release always gave it, so they can be upgraded in either order.
 The runner deletes an attempt's caches itself before it removes the container, while the lease is still renewed,
 since `DeleteContainer` holds the store's locks throughout and would stall the worker's other attempts.
 What a killed or crashed attempt leaves goes with its container: `run.RemoveAttempt`, which the worker calls after
@@ -375,7 +387,7 @@ The following diagram shows the Kubernetes deployment topology defined in the Va
 flowchart TB
     subgraph ns["Namespace"]
         coord["StatefulSet: coordinator × 1<br/>volume claim for cache and jobs"]
-        subgraph pools["Deployment per worker pool"]
+        subgraph pools["Deployment per worker pool,<br/>or StatefulSet with persistence"]
             wa["workers, linux/amd64<br/>on amd64 nodes"]
             wb["workers, linux/arm64<br/>on arm64 nodes"]
         end
@@ -394,8 +406,10 @@ The Kubernetes resources are designed for specific operational requirements:
 | Resource | Implementation rationale |
 | --- | --- |
 | Coordinator StatefulSet (replicas: 1) | Ensures at most one coordinator process accesses the journal and cache volume claim. Replacements mount the persistent volume after the prior pod terminates. |
-| Worker Deployments (one per platform) | Deploys distinct worker pools to architecture-matched nodes, enabling native execution across `linux/amd64` and `linux/arm64`. |
-| Worker `emptyDir` storage | Places buildah container storage on node-local ephemeral disks; storage survives worker container restarts to clean up residual attempts, but is discarded with the pod. |
+| Worker Deployments (one per pool without persistence) | Deploys distinct worker pools to architecture-matched nodes, enabling native execution across `linux/amd64` and `linux/arm64`. |
+| Worker `emptyDir` storage, without persistence | Places buildah container storage on node-local ephemeral disks; storage survives worker container restarts to clean up residual attempts, but is discarded with the pod. |
+| Worker StatefulSets, with `workers.persistence.enabled` | Gives each worker a volume claim of its own for its container store and tool caches, which survives the pod moving, behind a headless Service; its component label made apart from the Deployment's, so that switching a pool's kind never lets one controller select the other's pods. Pools without persistence stay Deployments, which replace a dead node's pods once they are evicted from it. |
+| `workers.toolCaches.enabled` | Passes `--tool-caches`, a switch of its own, since a persistent store is safe for any deployment while persistent tool caches trust every client. |
 | Dedicated worker cgroup namespaces | Isolates attempt cgroups from node-level Kubernetes cgroup hierarchies (see below). |
 
 In standard Kubernetes environments, privileged containers share the host node's cgroup namespace.

@@ -48,6 +48,9 @@ func TestMain(m *testing.M) {
 		if path := os.Getenv(slowRemovalEnv); path != "" && strings.HasPrefix(os.Getenv(ChildEnv), "{") {
 			slowRemovals(path) // in an attempt's own process alone, as ChildFromEnv runs one
 		}
+		if fakeAttemptFromEnv() {
+			return true
+		}
 		return ChildFromEnv()
 	})
 }

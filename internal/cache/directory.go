@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -35,6 +36,20 @@ type Directory struct {
 	historyWait time.Duration      // how long an add or prune waits for the history lock, in all
 	remove      func(string) error // removes a history record; tests replace it
 	sizes       *sizes             // what the files hold, counted as they change
+
+	// epochMu guards the epochs and counts below, and warnFn.
+	epochMu       sync.Mutex
+	syncedEpoch   string      // the cache epoch this handle last flushed the directory for
+	cleanedEpoch  string      // the cache epoch for which this handle last removed earlier ones, all of them
+	cleaningEpoch string      // the cache epoch for which this handle last tried to, whose failures it reported
+	cleanedLeft   uint64      // staleLeft as the cleanup of cleanedEpoch listed the directory
+	staleLeft     uint64      // counts the earlier epochs this handle made and failed to remove
+	warnFn        func(error) // receives what CacheEpoch carries on without; nil drops it
+	// epochHook, if set, runs before CacheEpoch reads a generation's epoch, "read", and before each step of making
+	// it, "write" and "rename", and fails the step with what it returns; tests set it to pause or fail a step.
+	epochHook func(step string, generation uint64) error
+	sync      func(dir string) error // flushes a directory; tests replace it
+	removeAll func(string) error     // removes an earlier generation's epoch directory; tests replace it
 }
 
 var (
@@ -62,6 +77,8 @@ func OpenDirectory(dir string) (*Directory, error) {
 		historyWait: historyLockWait,
 		remove:      os.Remove,
 		sizes:       newSizes(dir),
+		sync:        syncDir,
+		removeAll:   os.RemoveAll,
 	}, nil
 }
 

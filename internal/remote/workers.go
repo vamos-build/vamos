@@ -48,6 +48,9 @@ type Registration struct {
 	CacheRepository string `json:"cache_repository,omitempty"`
 	// PullThrough maps each upstream registry to the pull-through cache that mirrors it, by host.
 	PullThrough map[string]string `json:"pull_through,omitempty"`
+	// CacheEpoch is the coordinator's cache epoch as the worker registers, as Assignment.CacheEpoch is, so that a
+	// worker learns of a prune even when it is given no work; "" if the coordinator couldn't read it.
+	CacheEpoch string `json:"cache_epoch,omitempty"`
 }
 
 // Assignment is one attempt for a worker to run.
@@ -59,6 +62,11 @@ type Assignment struct {
 	// Trace, if set, asks the worker to trace the attempt as part of the coordinator's span Parent,
 	// so that its spans nest where the coordinator started it.
 	Trace *tracing.CallContext `json:"trace,omitempty"`
+	// CacheEpoch is the coordinator's cache epoch as the attempt was made: a random ID, 32 lowercase hex digits, new
+	// with each prune, under which a worker that keeps tool caches keeps them, so that a prune gives them empty;
+	// "" if the coordinator couldn't read it, is from before cache epochs, or has read a later generation's since
+	// the attempt was made, as after a prune while it waited, when the attempt's caches are empty.
+	CacheEpoch string `json:"cache_epoch,omitempty"`
 }
 
 // PushWork is a write to a registry for a worker to make, as its Mode says:
@@ -158,8 +166,10 @@ var ErrStaleAttempt = errors.New("the attempt is no longer live")
 type Workers interface {
 	// Register adds a worker, returning what it needs to work.
 	Register(ctx context.Context, info WorkerInfo) (Registration, error)
-	// NextAssignment waits for an attempt for the worker id to run, until ctx ends, when it returns nil.
-	NextAssignment(ctx context.Context, worker string) (*Assignment, error)
+	// NextAssignment waits for an attempt for the worker id to run, until ctx ends, when it returns nil, and returns
+	// its Assignment encoded as JSON, ending with a newline, at most MaxJSONBody bytes, which the server sends as it
+	// is, so that the body a worker reads is the one whose size was checked.
+	NextAssignment(ctx context.Context, worker string) ([]byte, error)
 	// Heartbeat renews the lease of attempt, and says whether to kill it; ErrStaleAttempt if it isn't live.
 	Heartbeat(ctx context.Context, attempt string, beat Heartbeat) (HeartbeatAnswer, error)
 	// Events passes on what attempt printed and traced; ErrStaleAttempt if it isn't live.
@@ -195,14 +205,16 @@ func (s *Server) registerWorkers(mux *http.ServeMux, w Workers) {
 		defer end()
 		ctx, cancel := context.WithTimeout(streaming, pollTimeout)
 		defer cancel()
-		a, err := w.NextAssignment(ctx, r.PathValue("id"))
+		body, err := w.NextAssignment(ctx, r.PathValue("id"))
 		switch {
 		case err != nil && ctx.Err() == nil:
 			writeError(rw, r, err)
-		case a == nil:
+		case body == nil:
 			rw.WriteHeader(http.StatusNoContent)
 		default:
-			writeJSON(rw, http.StatusOK, a)
+			rw.Header().Set("Content-Type", contentJSON)
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write(body) // a worker that has gone has no one else to be told; its attempt's lease runs out
 		}
 	})
 	mux.HandleFunc("POST "+pathHeartbeat, func(rw http.ResponseWriter, r *http.Request) {
@@ -244,7 +256,7 @@ func (s *Server) registerWorkers(mux *http.ServeMux, w Workers) {
 	})
 }
 
-// WorkerClient is a worker's side of the worker-facing API: Workers, over HTTP.
+// WorkerClient is a worker's side of the worker-facing API: it calls Workers over HTTP, decoding each assignment.
 // Its calls aren't retried on their own: a worker that can't renew a lease must kill the attempt before the lease
 // would expire, so it decides for itself what a failure to reach the coordinator means.
 type WorkerClient struct {

@@ -28,6 +28,12 @@
 // ClearResults advances the generation, a count kept in the file "generation" so that it survives a restart,
 // which a coordinator reports in its capabilities and checks on submit, since no lock covers a remote client's
 // capture.
+// CacheEpoch pairs the generation with a random ID made for it the first time any handle asks, which names the tool
+// caches workers keep: Directory keeps it in epoch-<generation>/id, written into an epoch-<generation>.tmp-* directory,
+// flushed and renamed into place, which a rename onto one already published refuses, so that every handle agrees;
+// the generation is read again after, so that an epoch found or made across a prune is never returned. Each handle
+// removes earlier generations' epoch directories the first time it flushes the record directory for an epoch, and
+// retries until it succeeds; a damaged epoch is left as it is, and gives ErrNoCacheEpoch, until the next prune.
 // Operations on the local filesystem, PutFile and Checkout, are functions over a store, not methods of it,
 // as is LogRecorder, whose file the caller owns until Save or Discard.
 // Checkout and ReplayLog stop between entries when their context ends.

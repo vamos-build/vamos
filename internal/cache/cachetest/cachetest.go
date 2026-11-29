@@ -77,6 +77,32 @@ func Records(t *testing.T, f Fixture) {
 	t.Run("concurrent history adds", func(t *testing.T) { testConcurrentHistory(t, f.New(t)) })
 	t.Run("history cap", func(t *testing.T) { testHistoryCap(t, f.New(t)) })
 	t.Run("history prune", func(t *testing.T) { testPruneHistory(t, f.New(t)) })
+	t.Run("cache epoch", func(t *testing.T) { testCacheEpoch(t, f.New(t)) })
+}
+
+// testCacheEpoch checks that a record store's cache epoch is a valid one, the same on every call within a generation,
+// and new with each generation that clearing results makes, which it is returned with.
+func testCacheEpoch(t *testing.T, s Stores) {
+	ctx := t.Context()
+	generation, epoch, err := s.Records.CacheEpoch(ctx)
+	must(t, err)
+	if want, err := s.Records.Generation(ctx); err != nil || generation != want || !cache.ValidCacheEpoch(epoch) {
+		t.Errorf("CacheEpoch = %d, %q; want generation %d, %v, and a valid epoch", generation, epoch, want, err)
+	}
+	if g, again, err := s.Records.CacheEpoch(ctx); err != nil || g != generation || again != epoch {
+		t.Errorf("CacheEpoch again = %d, %q, %v; want %d, %q", g, again, err, generation, epoch)
+	}
+	seen := map[string]bool{epoch: true}
+	for range 2 {
+		_, err := s.Records.ClearResults(ctx)
+		must(t, err)
+		g, next, err := s.Records.CacheEpoch(ctx)
+		if err != nil || g != generation+1 || seen[next] || !cache.ValidCacheEpoch(next) {
+			t.Errorf("after clearing results, CacheEpoch = %d, %q, %v; want %d and a new epoch", g, next, err,
+				generation+1)
+		}
+		generation, seen[next] = g, true
+	}
 }
 
 // testContentStore checks that blobs are found by digest, verified as they are read, and put only within limits.

@@ -15,7 +15,7 @@
 // Action keys exclude provenance, emulation, the platform an action runs on, locations and target naming,
 // and of a tool cache, what it holds, where the executor keeps it, the workspace's name and the environment it is kept
 // apart for, which choose only which directory is mounted and travel in Request,
-// the environments in Request.CacheEnvironments, never encoded;
+// the environments in Request.CacheEnvironments, encoded so that they reach a worker;
 // where each cache is mounted, which it is, and its owner and group are in the key;
 // ActionVersion changes when what a key covers, or how a target is built, changes.
 // An action runs on its image's platform where the executor runs that natively, as Options.Native and

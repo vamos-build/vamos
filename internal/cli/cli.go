@@ -116,6 +116,7 @@ type options struct {
 	cacheRepo     string        // coordinator --cache-repository
 	pullThrough   []string      // coordinator --pull-through
 	capacity      int           // worker --capacity
+	toolCaches    bool          // worker --tool-caches
 	graphRoot     string        // attempt --graph-root
 	runRoot       string        // attempt --run-root
 }
@@ -486,6 +487,8 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		RunE:    handle(func(inv *invocation, args []string) error { return inv.worker() }),
 	}
 	workerCmd.Flags().IntVar(&opts.capacity, "capacity", opts.capacity, "how many attempts to run at once")
+	workerCmd.Flags().BoolVar(&opts.toolCaches, "tool-caches", false,
+		"keep each workspace's tool caches between attempts, which trusts every client of the coordinator")
 
 	// attempt runs one attempt as the subprocess that a worker starts: hidden, since only workers run it.
 	attemptCmd := &cobra.Command{
@@ -906,6 +909,7 @@ func (inv *invocation) newCoordinator() (*coordinatorStores, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--cache-dir %s: %w", inv.opts.cacheDir, err)
 	}
+	directory.SetWarn(inv.warn) // such as an earlier cache epoch it can't remove
 	// Telemetry is set up once the coordinator's instance, from which every exported ID and its resource's name
 	// derive, is read from its state, and before the jobs it resumes start.
 	var tel *telemetry.Telemetry
@@ -1096,6 +1100,7 @@ func (inv *invocation) worker() error {
 		Coordinator: inv.opts.coordinator,
 		Store:       options,
 		Capacity:    inv.opts.capacity,
+		ToolCaches:  inv.opts.toolCaches,
 		Log:         inv.stderr,
 		CgroupRoot:  inv.app.cgroups,
 		Meter:       tel.Meter,
@@ -1708,9 +1713,11 @@ func (inv *invocation) prune() error {
 	for _, w := range p.Warnings {
 		inv.warn(errors.New(w))
 	}
+	// A coordinator removes no tool caches itself: its workers' caches hold nothing written before the prune from
+	// their next attempt, which it can't count, and a local coordinator leaves the standalone builds' caches.
 	if inv.opts.coordinator != "" {
-		return inv.printf("Removed %d results, %d files, %d tool caches and %d target histories from the build cache, "+
-			"and %d image tags from the cache repository\n", p.Results, p.Blobs, p.ToolCaches, p.Histories, p.Tags)
+		return inv.printf("Removed %d results, %d files and %d target histories from the build cache, "+
+			"and %d image tags from the cache repository\n", p.Results, p.Blobs, p.Histories, p.Tags)
 	}
 	return inv.printf("Removed %d images from the container store, and %d results, %d files, %d tool caches and %d "+
 		"target histories from the build cache\n", p.Images, p.Results, p.Blobs, p.ToolCaches, p.Histories)

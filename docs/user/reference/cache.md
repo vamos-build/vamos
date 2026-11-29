@@ -119,6 +119,10 @@ the build cache resides on the coordinator (`--cache-dir`)
 and intermediate layer images are stored in the shared cache repository registry.
 Running `vamos prune --coordinator <URL>` removes coordinator build results
 and deletes cached layer tags from the cache repository.
+Its workers' [tool caches](build/tool-cache.md#on-a-coordinators-workers) hold nothing written before the prune from
+each worker's next attempt, unless the coordinator's record store is restored to a state from before it,
+and its report counts no tool caches, since the coordinator removes none itself;
+see [remote cache pruning](remote.md#remote-cache-pruning).
 
 ## Timestamps
 

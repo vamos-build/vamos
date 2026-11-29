@@ -54,7 +54,8 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    command: ["worker", "--coordinator", "http://coordinator:8080", "--capacity", "2"]
+    # --tool-caches keeps each workspace's tool caches beside the store, so that the environment exercises them.
+    command: ["worker", "--coordinator", "http://coordinator:8080", "--capacity", "2", "--tool-caches"]
     privileged: true
     environment:
       CONTAINERS_REGISTRIES_CONF: /etc/vamos/registries.conf

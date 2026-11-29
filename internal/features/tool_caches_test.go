@@ -405,6 +405,188 @@ func TestToolCaches_ProvenanceRecordsTheCachesAnAttemptMounted(t *testing.T) {
 			"//tools:go-build": {environment: "sha256:<ID of saved image 1>"},
 		})
 	})
+
+	t.Run("A worker's provenance names the environment's image", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenThePackageDeclares("tools", testenv.PullBusybox)
+		w.GivenThePackageDeclares("tools", `
+			tool_cache(name = "go-build", path = "/cache/go-build")
+			layer(name = "tools", base = "busybox", steps = [run(["sh", "-c", "echo `+testenv.NewNonce()+
+			` > /tools"])])
+		`)
+		w.GivenTheBuildFileDeclares(`
+			layer(name = "source", base = "//tools:tools")
+			task(name = "build", base = "source",
+			     tool_caches = [mount("//tools:go-build", environment = "//tools:tools")],
+			     steps = [run(["echo", "` + testenv.NewNonce() + `"])])
+		`)
+		w.WhenISave("//tools:tools", onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("build", onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("build"): ran})
+		w.ThenTheCoordinatorsResultsRecordTheToolCaches(toolCacheUses{
+			"//tools:go-build": {environment: "sha256:<ID of saved image 1>"},
+		})
+	})
+}
+
+// newCachingWorkerWorld is the background of the scenarios on a worker that keeps tool caches: a registry, a
+// coordinator whose worker is started with --tool-caches, and a project of the workspace com.acme.shop whose BUILD file
+// pulls busybox.
+func newCachingWorkerWorld(t *testing.T) *world {
+	t.Helper()
+	w := newBuildingWorld(t)
+	w.GivenARegistry()
+	w.GivenACoordinatorWithAWorkerStartedWith("--tool-caches")
+	w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.shop")`})
+	w.GivenAProjectThatPullsBusybox()
+	return w
+}
+
+// TestToolCaches_AWorkerStartedWithToolCachesKeepsEachWorkspacesCaches specifies that a worker started with
+// --tool-caches gives each attempt it runs the workspace's cache as earlier attempts on that worker, with the same
+// owner, group, ID mappings and environment image, left it since the coordinator's last prune, unless the build passes
+// --no-tool-caches.
+func TestToolCaches_AWorkerStartedWithToolCachesKeepsEachWorkspacesCaches(t *testing.T) {
+	parallelRule(t)
+	t.Run("A worker keeps a cache between builds", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe"): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	t.Run("A clean build on a worker leaves the cache", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("probe", setting("file=two"), withNoToolCaches(), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	t.Run("Two workspaces on one worker keep apart", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.other")`})
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.shop")`})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	t.Run("A worker keeps its caches across a restart", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenTheWorkerIsStoppedAndStartedAgain()
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+}
+
+// TestToolCaches_ACoordinatorsPruneGivesWorkersCachesEmpty specifies that after vamos prune on a coordinator succeeds,
+// every worker started with --tool-caches gives the attempts it then runs caches that hold nothing written before the
+// prune, whether or not the worker was running during it, and that the prune's report counts no tool caches, since the
+// coordinator removes none itself.
+func TestToolCaches_ACoordinatorsPruneGivesWorkersCachesEmpty(t *testing.T) {
+	parallelRule(t)
+	t.Run("A build after a coordinator prune starts with empty caches", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("probe", setting("file=before"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"}) // what the prune is to discard
+		w.GivenTheCoordinatorHasSettled()
+		w.WhenIPrune(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheOutputIncludes(" files and ")
+		w.ThenTheOutputIncludes(" target histories from the build cache, and ")
+		w.ThenTheOutputIncludes(" image tags from the cache repository\n")
+		w.ThenTheOutputDoesNotInclude("tool caches")
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "two"})
+	})
+
+	t.Run("A worker that was stopped during the prune starts with empty caches", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIBuild("probe", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("probe", setting("file=before"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"}) // what the prune is to discard
+		w.WhenTheWorkerIsStopped()
+		w.GivenTheCoordinatorHasSettled()
+		w.WhenIPrune(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenTheWorkerIsStarted()
+		w.WhenIBuild("probe", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("probe", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("probe", `file="three"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": "two"})
+	})
+}
+
+// TestToolCaches_AWorkerGivesARequestWithoutAValidWorkspaceNameEmptyCaches specifies that a worker started with
+// --tool-caches gives every cache empty to an attempt whose request names no workspace, or a name that breaks the rules
+// a workspace name follows, and doesn't fail the attempt for it, so that a request builds the same on every worker of
+// a pool.
+func TestToolCaches_AWorkerGivesARequestWithoutAValidWorkspaceNameEmptyCaches(t *testing.T) {
+	parallelRule(t)
+	t.Run("An API request without a workspace name on a caching worker", func(t *testing.T) {
+		w := newBuildingWorld(t)
+		w.GivenARegistry()
+		w.GivenACoordinatorWithAWorkerStartedWith("--tool-caches")
+		// The workspace is named, so that the graph can be shown, but the request that sends it names none.
+		w.GivenTheProjectHolds(files{"WORKSPACE": `workspace(name = "com.acme.shop")`})
+		w.GivenAProjectThatPullsBusybox()
+		w.GivenTheBuildFileDeclares(theProbe(`mount("tool")`))
+		w.WhenIShowTheGraph("probe", onTheCoordinator("<coordinator>"))
+		w.WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.GivenTheBuildFileChanges(`"file": "one"`, `"file": "two"`)
+		w.WhenIShowTheGraph("probe", onTheCoordinator("<coordinator>"))
+		w.WhenAnAPIClientSendsTheGraphWithoutAWorkspaceName(onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": ""})
+	})
 }
 
 // TestToolCaches_AStandaloneBuildRefusesARequestWithoutAValidWorkspaceName specifies that a standalone local build
@@ -1048,6 +1230,23 @@ func TestToolCaches_ACachesOwnerIsFixedByItsRule(t *testing.T) {
 	})
 }
 
+// probesOnAlphaAndBeta declares the tool cache "tool" at /cache, the layers alpha and beta, of different images, whose
+// steps write alpha and beta, which make them so, and the tasks on-alpha and on-beta, based on each, which mount the
+// cache, list /cache, as the observation "listing", and write a file there named by their parameter "file".
+func probesOnAlphaAndBeta(alpha, beta string) string {
+	return `
+		tool_cache(name = "tool", path = "/cache")
+		layer(name = "alpha", base = "busybox", steps = [run(["sh", "-c", "echo ` + alpha + ` > /alpha"])])
+		layer(name = "beta", base = "busybox", steps = [run(["sh", "-c", "echo ` + beta + ` > /beta"])])
+		task(name = "on-alpha", base = "alpha", params = {"file": "one"}, tool_caches = [mount("tool")],
+		     steps = lambda ctx: [run(["sh", "-c",
+		         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+		task(name = "on-beta", base = "beta", params = {"file": "one"}, tool_caches = [mount("tool")],
+		     steps = lambda ctx: [run(["sh", "-c",
+		         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
+	`
+}
+
 // theProbe declares the tool cache "tool" at /cache and the task "probe", which mounts it as mount gives it, lists
 // /cache, as the observation "listing", and then writes a file there named by its parameter "file".
 func theProbe(mount string) string {
@@ -1292,19 +1491,7 @@ func TestToolCaches_ACacheIsKeptApartForEachEnvironment(t *testing.T) {
 	parallelRule(t)
 	t.Run("Targets on different bases keep apart", func(t *testing.T) {
 		w := newToolCacheWorld(t)
-		w.GivenTheBuildFileDeclares(`
-			tool_cache(name = "tool", path = "/cache")
-			layer(name = "alpha", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
-			` > /alpha"])])
-			layer(name = "beta", base = "busybox", steps = [run(["sh", "-c", "echo ` + testenv.NewNonce() +
-			` > /beta"])])
-			task(name = "on-alpha", base = "alpha", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
-			task(name = "on-beta", base = "beta", params = {"file": "one"}, tool_caches = [mount("tool")],
-			     steps = lambda ctx: [run(["sh", "-c",
-			         'echo "observed listing=$(echo $(ls -A /cache))"; touch /cache/' + ctx.file])])
-		`)
+		w.GivenTheBuildFileDeclares(probesOnAlphaAndBeta(testenv.NewNonce(), testenv.NewNonce()))
 		w.WhenIBuild("on-alpha", setting("file=one"))
 		w.ThenItSucceeds()
 		w.WhenIBuild("on-beta", setting("file=two"))
@@ -1312,6 +1499,21 @@ func TestToolCaches_ACacheIsKeptApartForEachEnvironment(t *testing.T) {
 		w.ThenTheStepsObserved(observations{"listing": ""})
 		w.WhenIBuild("on-alpha", setting("file=three"))
 		w.ThenItSucceeds()
+		w.ThenTheStepsObserved(observations{"listing": "one"})
+	})
+
+	t.Run("A worker keeps a cache apart for each environment", func(t *testing.T) {
+		w := newCachingWorkerWorld(t)
+		w.GivenTheBuildFileDeclares(probesOnAlphaAndBeta(testenv.NewNonce(), testenv.NewNonce()))
+		w.WhenIBuild("on-alpha", setting("file=one"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.WhenIBuild("on-beta", setting("file=two"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("on-beta", `file="two"`): ran})
+		w.ThenTheStepsObserved(observations{"listing": ""})
+		w.WhenIBuild("on-alpha", setting("file=three"), onTheCoordinator("<coordinator>"))
+		w.ThenItSucceeds()
+		w.ThenTheTargetsWere(statuses{task("on-alpha", `file="three"`): ran})
 		w.ThenTheStepsObserved(observations{"listing": "one"})
 	})
 
@@ -1861,7 +2063,8 @@ func TestToolCaches_ALocalCoordinatorsPruneLeavesToolCaches(t *testing.T) {
 		w.GivenALocalCoordinator()
 		w.WhenIPrune(onTheCoordinator("<coordinator>"))
 		w.ThenItSucceeds()
-		w.ThenTheOutputIncludes(", 0 tool caches and")
+		w.ThenTheOutputIncludes("target histories from the build cache, and")
+		w.ThenTheOutputDoesNotInclude("tool caches")
 		w.WhenIBuild("probe", setting("file=two"))
 		w.ThenItSucceeds()
 		w.ThenTheStepsObserved(observations{"listing": "one"})

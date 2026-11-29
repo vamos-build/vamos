@@ -187,7 +187,13 @@ func (w *world) pointRecordsAt(field string, content []byte) {
 // by path.
 func (w *world) recordsNaming(field string) map[string]map[string]json.RawMessage {
 	w.t.Helper()
-	dir := filepath.Join(w.cacheDir(), "ac")
+	return w.recordsNamingIn(w.cacheDir(), field)
+}
+
+// recordsNamingIn returns the action records of the build cache in cacheDir that hold field, as recordsNaming does.
+func (w *world) recordsNamingIn(cacheDir, field string) map[string]map[string]json.RawMessage {
+	w.t.Helper()
+	dir := filepath.Join(cacheDir, "ac")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		w.t.Fatal(err)
@@ -659,8 +665,26 @@ type toolCacheUses map[string]toolCacheUse
 func (w *world) ThenTheCachedResultsRecordTheToolCaches(want toolCacheUses) {
 	w.t.Helper()
 	w.requireOwnStores()
+	w.checkToolCacheUses(w.recordsNaming("provenance"), want)
+}
+
+// ThenTheCoordinatorsResultsRecordTheToolCaches checks, as ThenTheCachedResultsRecordTheToolCaches does, the
+// provenance of the results in the record store of GivenACoordinatorWithAWorker's coordinator, as its workers'
+// attempts made them.
+func (w *world) ThenTheCoordinatorsResultsRecordTheToolCaches(want toolCacheUses) {
+	w.t.Helper()
+	if w.coordinatorCache == "" {
+		w.t.Fatal("no Given step started a coordinator whose record store a step reads")
+	}
+	w.checkToolCacheUses(w.recordsNamingIn(w.coordinatorCache, "provenance"), want)
+}
+
+// checkToolCacheUses checks that the records, by path, record the tool caches want, as
+// ThenTheCachedResultsRecordTheToolCaches says.
+func (w *world) checkToolCacheUses(records map[string]map[string]json.RawMessage, want toolCacheUses) {
+	w.t.Helper()
 	got := toolCacheUses{}
-	for path, fields := range w.recordsNaming("provenance") {
+	for path, fields := range records {
 		var provenance struct {
 			ToolCaches []struct {
 				Label       string `json:"label"`

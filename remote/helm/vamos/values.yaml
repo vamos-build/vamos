@@ -83,8 +83,9 @@ coordinator:
     capabilities:
       drop: [ALL]
 
-# The workers, in one Deployment per pool. Each pool's platform is offered by the coordinator and selects nodes of
-# that architecture, so a build for it waits for a worker rather than being refused while the pool scales up.
+# The workers, in one Deployment per pool, or a StatefulSet with persistence. Each pool's platform is offered by the
+# coordinator and selects nodes of that architecture, so a build for it waits for a worker rather than being refused
+# while the pool scales up.
 workers:
   # Defaults for every pool; a pool overrides any of these.
   capacity: 2       # --capacity: attempts at once
@@ -101,10 +102,59 @@ workers:
   terminationGracePeriodSeconds: 60
   # The container store: a disposable cache of base images and built layers, which must not be on the container's
   # own overlay filesystem. An emptyDir keeps it across restarts of the container, so a worker that crashed cleans
-  # up after its attempts; give sizeLimit to bound it, or medium: Memory for a tmpfs.
+  # up after its attempts; give sizeLimit to bound it, or medium: Memory for a tmpfs. Neither applies to a pool with
+  # persistence, whose store is its volume claim.
   containerStore:
     sizeLimit: ""
     medium: ""
+
+  # A volume claim of each worker's own for /var/lib/containers, which keeps its container store, and its tool caches,
+  # across the pod moving. A pool with persistence is a StatefulSet, with a headless Service, rather than a Deployment.
+  #
+  # - The volume must hold a block-backed filesystem that the overlay driver supports, such as ext4 or xfs; not NFS.
+  # - Nothing bounds how large the store and the caches grow: size the claim for both. A full volume fails the
+  #   worker's attempts that write to it; a prune on the coordinator frees the caches' share once the worker's next
+  #   assignment or registration has set them aside, so restart a full worker that gets no work. Images are never
+  #   pruned from it: grow the claim, where its storage class allows expansion, or replace it. A worker whose tool
+  #   caches were turned off cleans none up, so turn them on again to reclaim them, or replace the claim.
+  # - persistence.enabled and toolCaches.enabled take true or false; a string other than "true" is off.
+  # - Kubernetes keeps a StatefulSet's claim templates fixed, so a new size, storageClass or accessModes reach no
+  #   existing claim. Delete the StatefulSet with `kubectl delete statefulset --cascade=orphan` and upgrade, which
+  #   leaves the existing claims as they were; grow a claim in place, where its storage class allows expansion; or
+  #   replace one by deleting it first, with `kubectl delete pvc --wait=false`, since its protection keeps it while its
+  #   pod uses it, and then its pod, so that the StatefulSet makes both again at the new spec.
+  # - Turning persistence on or off replaces the pool's controller: helm upgrade makes the new one before it deletes
+  #   the old, so for a while both run their pods, each worker with a store of its own; scale the pool to zero first,
+  #   with replicas: 0, to avoid the overlap. Turning it off deletes the StatefulSet, whose claims survive only under
+  #   retention.whenDeleted: Retain, and, if you scale it to zero first, retention.whenScaled: Retain, as both are by
+  #   default; a claim retained so keeps its spec when persistence is turned on again. Removing a pool or pull-through
+  #   cache whose names or component label a persistent pool would take, and adding that pool, belong in separate
+  #   upgrades, waiting between them until the outgoing resources and their pods are gone, in either direction.
+  # - A StatefulSet replaces no pod on a node that stops answering until the node is removed or the pod is
+  #   force-deleted. Force-delete a worker's pod, or remove its node, only once the old worker is known to have
+  #   stopped or lost the volume, since two workers on one store break it; its attempts move to other workers once
+  #   their leases expire. A pod of a bad release that never becomes ready stops a rollout, and after rolling back it
+  #   may need deleting by hand, as Kubernetes's forced rollback describes.
+  # - Whether a claim reattaches on another node depends on its storage class's topology.
+  persistence:
+    enabled: false
+    size: 50Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    # persistentVolumeClaimRetentionPolicy, as whenDeleted and whenScaled, each Retain or Delete; empty leaves
+    # Kubernetes's own, Retain for both, which keeps the warm volumes of a scale-down for the next scale-up. Kubernetes
+    # enables the policy by default from 1.27, and from 1.23 behind the StatefulSetAutoDeletePVC feature gate; a
+    # cluster without it ignores the field and keeps every claim.
+    # A pool's own empty retention can't clear one set here for every pool: set its fields to Retain instead.
+    retention: {}
+
+  # Keep each workspace's tool caches between attempts, with vamos worker --tool-caches, beside the container store:
+  # on its volume claim with persistence, or its emptyDir, which keeps them across restarts of the container alone.
+  # This trusts every client of the coordinator alike: each names its own workspace, and nothing authenticates the
+  # name, so any client can write into any workspace's caches on these workers, and what a step reads from them may
+  # reach a result that every workspace reuses. Turn it on only where every client is trusted alike.
+  toolCaches:
+    enabled: false
 
   # Registry credentials of the workers, which need push access to the cache repository and read access to the
   # pull-through caches: the name of a kubernetes.io/dockerconfigjson Secret, mounted as $REGISTRY_AUTH_FILE.

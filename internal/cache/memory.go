@@ -21,6 +21,8 @@ type Memory struct {
 	tags    map[string][]byte
 	history map[digest.Digest][]byte // encoded
 	cleared uint64                   // how many times the results were cleared
+
+	epoch string // the cache epoch of the current generation, made the first time it is asked for
 }
 
 var (
@@ -231,6 +233,7 @@ func (m *Memory) ClearResults(context.Context) (int, error) {
 	n := len(m.results)
 	m.results = map[digest.Digest][]byte{}
 	m.cleared++
+	m.epoch = ""
 	return n, nil
 }
 

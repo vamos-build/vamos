@@ -14,6 +14,29 @@ Each target attempt runs inside an isolated cgroup and chroot environment.
 | --- | --- | --- |
 | `--coordinator <URL>` | URL of the coordinator to register with | Required |
 | `--capacity <n>` | Maximum concurrent target attempts to execute | `1` |
+| `--tool-caches` | Keep each workspace's [tool caches](../build/tool-cache.md) between attempts | Off |
+
+## Tool caches
+
+Without `--tool-caches`, a worker gives every tool cache empty, as `--no-tool-caches` does.
+With it, the worker keeps each workspace's caches in its build cache directory, beside its container store,
+and gives each attempt the cache that earlier attempts on the same worker left,
+kept apart by workspace, label, owner, group, ID mappings and environment image, as a standalone build's are.
+Caches are the worker's own: attempts on other workers of the pool never see them,
+and the coordinator doesn't steer attempts towards the worker that holds a warm one.
+After a prune on the coordinator, the worker's attempts start with empty caches,
+and the worker sets the earlier caches aside and deletes them.
+An attempt whose request names no valid workspace, or asks for `--no-tool-caches`, gets empty caches.
+
+Turning `--tool-caches` on trusts every client of the coordinator.
+Each client names its own workspace and nothing authenticates the name,
+so any client can write to any workspace's caches on the worker,
+and what a step reads from a cache may reach a result that every workspace reuses.
+Turn it on only where every client is trusted alike.
+
+Nothing bounds how large the caches grow; size the volume that holds the container store for them.
+Give each worker started with `--tool-caches` a container store of its own, as the Helm chart and the development
+environment do: two workers on one store would share its caches, and each could set aside what the other uses.
 
 Each attempt reports what its processes used, read from its cgroup as it ends: its CPU time, and its peak memory
 where the memory controller is delegated to the worker's cgroup
