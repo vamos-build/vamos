@@ -12,18 +12,18 @@ Read the routes relevant to the change before editing.
 | Building and checking Vamos with Vamos: the root `BUILD` and `WORKSPACE` | [.agents/kb/self-build.md](.agents/kb/self-build.md) |
 | Documentation changes and `doc.go` template | [.agents/kb/documentation.md](.agents/kb/documentation.md) |
 | Documentation site, `docs/site/` | [.agents/kb/documentation.md](.agents/kb/documentation.md) |
-| Design: components, boundaries, interactions and why, `docs/design/` | [docs/design/README.md](docs/design/README.md), [.agents/kb/documentation.md](.agents/kb/documentation.md#design-documents) |
-| Phase boundaries and lifecycle | [docs/design/architecture.md](docs/design/architecture.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
-| Client/executor protocol and job execution | [docs/design/execution-protocol.md](docs/design/execution-protocol.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
-| Package dependencies, imports and new steps | [docs/design/package-layering.md](docs/design/package-layering.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
-| Container lifecycle, platforms, delivery | [docs/design/container-builds.md](docs/design/container-builds.md), [.agents/kb/container-builds.md](.agents/kb/container-builds.md) |
-| Cache identity, epochs, pruning | [docs/design/storage.md](docs/design/storage.md), [.agents/kb/storage.md](.agents/kb/storage.md) |
-| Concurrency, ownership, trace transport | [docs/design/scheduling.md](docs/design/scheduling.md), [.agents/kb/concurrency-model.md](.agents/kb/concurrency-model.md) |
-| Telemetry: OpenTelemetry export, `TRACEPARENT`, metrics | [docs/design/observability.md](docs/design/observability.md), [internal/telemetry/doc.go](internal/telemetry/doc.go) |
-| Remote execution environment, `remote/`, its Helm chart and published image | [docs/design/remote-execution.md](docs/design/remote-execution.md), [.agents/kb/remote-environment.md](.agents/kb/remote-environment.md) |
+| Design: components, boundaries, interactions and why, `docs/developer/` | [docs/developer/README.md](docs/developer/README.md), [.agents/kb/documentation.md](.agents/kb/documentation.md#design-documents) |
+| Phase boundaries, target kinds and client/executor split | [docs/developer/architecture.md](docs/developer/architecture.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
+| Cache identity, tool caches and local pruning | [docs/developer/storage.md](docs/developer/storage.md), [.agents/kb/storage.md](.agents/kb/storage.md) |
+| Container lifecycle, platforms, delivery | [docs/developer/container-builds.md](docs/developer/container-builds.md), [.agents/kb/container-builds.md](.agents/kb/container-builds.md) |
+| Client/executor protocol and job execution | [docs/developer/execution-protocol.md](docs/developer/execution-protocol.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
+| Scheduling, attempt sharing, concurrency | [docs/developer/scheduling.md](docs/developer/scheduling.md), [.agents/kb/concurrency-model.md](.agents/kb/concurrency-model.md) |
+| Remote execution, cache epochs, `remote/`, Helm chart | [docs/developer/remote-execution.md](docs/developer/remote-execution.md), [.agents/kb/remote-environment.md](.agents/kb/remote-environment.md) |
+| Tracing, OpenTelemetry export, `TRACEPARENT`, metrics | [docs/developer/observability.md](docs/developer/observability.md), [internal/telemetry/doc.go](internal/telemetry/doc.go) |
+| Package dependencies, imports and new steps | [docs/developer/package-layering.md](docs/developer/package-layering.md), [.agents/kb/architecture.md](.agents/kb/architecture.md) |
 | Updating dependencies, lockfiles, image tags and the devcontainer's tools | [.claude/skills/update-dependencies/SKILL.md](.claude/skills/update-dependencies/SKILL.md) |
 | Continuous integration, `check.yml` | [.agents/kb/testing.md](.agents/kb/testing.md), [scripts/check](scripts/check) |
-| Releases, `release.yml`, `install.sh` | [docs/design/releases.md](docs/design/releases.md), [.agents/kb/remote-environment.md](.agents/kb/remote-environment.md#releases), [docs/user/install/](docs/user/install/README.md) |
+| Releases, `release.yml`, `install.sh` | [docs/developer/releases.md](docs/developer/releases.md), [.agents/kb/remote-environment.md](.agents/kb/remote-environment.md#releases), [docs/user/install/](docs/user/install/README.md) |
 | Root startup / `main.go` | [doc.go](doc.go) |
 | `internal/api/` | [internal/api/doc.go](internal/api/doc.go) |
 | `internal/cli/` | [internal/cli/doc.go](internal/cli/doc.go) |

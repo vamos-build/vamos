@@ -3,7 +3,8 @@ import { defineConfig } from "astro/config";
 import mermaid from "astro-mermaid";
 import starlight from "@astrojs/starlight";
 import { github, layout, remarkRepoLinks } from "./links.mjs";
-import { sidebar } from "./sidebar.mjs";
+import starlightSidebarTopics from "starlight-sidebar-topics";
+import { topics } from "./sidebar.mjs";
 import { vamosDark, vamosLight } from "./src/code-themes.mjs";
 
 export default defineConfig({
@@ -16,7 +17,10 @@ export default defineConfig({
     // Mermaid lays out labels in this font, so it must be the one the page renders them in; colors are in vamos.css.
     mermaid({
       autoTheme: true,
-      mermaidConfig: { themeVariables: { fontFamily: '"Figtree Variable", Figtree, system-ui, sans-serif' } },
+      mermaidConfig: {
+        themeVariables: { fontFamily: '"Figtree Variable", Figtree, system-ui, sans-serif', dropShadow: "none" },
+        sequence: { mirrorActors: false },
+      },
     }),
     starlight({
       title: "Vamos",
@@ -37,7 +41,14 @@ export default defineConfig({
       // Page paths are relative to this directory, as ../user/fundamentals.md.
       editLink: { baseUrl: `${github}/edit/main/docs/site/` },
       routeMiddleware: "./src/routeData.ts",
-      sidebar,
+      // The 404 page belongs to neither guide.
+      plugins: [starlightSidebarTopics(topics, { exclude: ["/404"] })],
     }),
+    {
+      name: "vamos-diagram-zoom",
+      hooks: {
+        "astro:config:setup": ({ injectScript }) => injectScript("page", `import "/src/diagram-zoom.ts";`),
+      },
+    },
   ],
 });

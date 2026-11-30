@@ -1,5 +1,10 @@
 {
   "extends": "astro/tsconfigs/strict",
+  "compilerOptions": {
+    // Most of the site's logic is in .mjs, typed by its JSDoc.
+    "checkJs": true,
+    "types": ["node"]
+  },
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist"]
+  "exclude": ["dist", ".wrangler"]
 }

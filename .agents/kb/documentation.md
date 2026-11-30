@@ -7,7 +7,7 @@ Link to the owner when another scope needs it.
 | --- | --- | --- |
 | Symbol | Go doc comment immediately above the declaration | Preconditions, concurrency, errors and ownership |
 | Package | Its `doc.go` package comment | Responsibility, package-wide rules, lifecycle and navigation to symbols |
-| Design | [docs/design/](../../docs/design/README.md) | Components, boundaries, data flow and the decisions behind them, with diagrams |
+| Design | [docs/developer/](../../docs/developer/README.md) | Components, boundaries, data flow and the decisions behind them, with diagrams |
 | Repository | An atomic file in this directory | Contributor workflows, where to change a subsystem and the tests that guard it |
 | Routing | [AGENTS.md](../../AGENTS.md) | Task/path to documentation links only |
 | User workflow | [docs/user/](../../docs/user/README.md), example project READMEs | Fundamentals, install pages, references and runnable project setup |
@@ -24,32 +24,41 @@ The [example index](../../examples/README.md) helps users choose projects and bu
 Example project READMEs own project-specific setup and checks, including non-Go toolchains,
 and link to the fundamentals or the install pages for shared Vamos setup.
 
-[docs/site](../../docs/site/astro.config.mjs) publishes `docs/user/` as a Starlight site on Cloudflare Workers;
-each Markdown file there is a page, and a README is its directory's index.
+[docs/site](../../docs/site/astro.config.mjs) publishes `docs/user/` at the site's root
+and `docs/developer/` under `/developer` as a Starlight site on Cloudflare Workers;
+`sections` in `links.mjs` lists those directories.
+Each Markdown file there is a page, and a README is its directory's index.
 Start each page with `title` and `description` frontmatter instead of a `#` heading,
 which Starlight renders from the title.
-Add a new page to the sidebar in `sidebar.mjs`, which also orders `llms.txt`.
+Add a new page to its guide's sidebar in `sidebar.mjs`, which also orders `llms.txt`.
+Each guide, the user guide and the developer guide, is a topic of the `starlight-sidebar-topics` plugin:
+a page's sidebar shows only its own guide, under links to both.
 Link to another page with a relative link, which works on GitHub and which the site turns into the page's URL.
-Link to any other repository file by its GitHub URL, `https://github.com/vamos-build/vamos/blob/main/<path>`;
-the build rejects a relative link to one.
+In the user guide, link to any other repository file by its GitHub URL,
+`https://github.com/vamos-build/vamos/blob/main/<path>`; the build rejects a relative link to one.
+A design document links to such a file relatively, as its readers work in the repository,
+and the site turns the link into the file's GitHub URL.
 Agents get the same pages as Markdown: at each page's path with `.md`, in `llms.txt` and `llms-full.txt`,
 and at the page's own URL when they ask with `Accept: text/markdown`, which `worker.mjs` answers.
-Cloudflare watches `docs/` and builds and deploys the site itself, so no CI workflow builds it,
+Cloudflare watches `docs/` and builds and deploys the site itself,
 and a change outside `docs/` never rebuilds it; that is why the guide cannot link to other files relatively.
-After changing the user guide, run `pnpm install && pnpm build` in `docs/site`;
+`scripts/check`, and so CI, also builds it, after `pnpm check` type-checks, lints and tests it.
+After changing the user guide, a design document or the site, run `pnpm install && pnpm check` in `docs/site`;
 the build fails on a link to a missing file or to a file that is not a page, but does not check anchors.
+`pnpm format` applies Prettier's formatting, which `pnpm check` requires.
+The `.mjs` files are type-checked through their JSDoc, so give a new function's parameters `@param` types.
 Astro caches rendered pages between builds, so after changing how code is highlighted,
 such as `src/code-themes.mjs`, run `pnpm exec astro build --force`, or the pages keep their old colors.
 The site's colors, fonts and diagram styling are in `src/styles/vamos.css`.
-After changing `worker.mjs` or `links.mjs`, also run `pnpm test` there,
-which checks the Worker's content negotiation and the links of the Markdown pages.
+`src/diagram-zoom.ts` opens a page's Mermaid diagram in a dialog to pan and zoom it.
+`pnpm test` checks the Worker's content negotiation and the links of the Markdown pages.
 Run `pnpm dev` there to preview with live reload, or `pnpm preview` to serve the build as Cloudflare does;
 both listen on all interfaces, since VS Code cannot forward a port bound only to the container's loopback.
 
 The root command and Go example also have `doc.go`.
 [features](../../internal/features/) holds only tests, so its package comment is in `features_test.go`.
 `internal/` contains only a dependency test, so its architectural context belongs in
-[docs/design/package-layering.md](../../docs/design/package-layering.md),
+[docs/developer/package-layering.md](../../docs/developer/package-layering.md),
 without adding a production package just for documentation.
 
 Write for engineers familiar with Go and OCI.
@@ -107,7 +116,7 @@ Check local links and inspect `go doc ./internal/<package>` after changing packa
 
 ## Design documents
 
-[docs/design](../../docs/design/README.md) explains Vamos's design to its developers:
+[docs/developer](../../docs/developer/README.md) explains Vamos's design to its developers:
 what spans packages, how the parts interact, and why, including rejected alternatives.
 A knowledge-base file on the same subject links to its design page and keeps only what a change needs:
 the symbols to inspect, the tests that guard each decision, gotchas and commands.
@@ -133,4 +142,4 @@ config:
 
 A diagram that parses can still be unreadable, so look at it rendered after changing it.
 The devcontainer's `mmdc` renders every diagram of a Markdown file to an image each, numbered from 1:
-`mmdc -q -i docs/design/storage.md -o <scratch>/storage.md -e png -s 2`, with `<scratch>` outside the repository.
+`mmdc -q -i docs/developer/storage.md -o <scratch>/storage.md -e png -s 2`, with `<scratch>` outside the repository.

@@ -1,9 +1,10 @@
 # Concurrency, callbacks and ownership
 
-The design is explained, with diagrams, in [docs/design/scheduling.md](../../docs/design/scheduling.md):
-the scheduler's walk and bound, shared attempts, jobs, demand and expiry, cancellation, trace transport
-and the cache directory's lock.
-Leases and fencing on workers are in [docs/design/remote-execution.md](../../docs/design/remote-execution.md).
+The design is explained, with diagrams, in [docs/developer/scheduling.md](../../docs/developer/scheduling.md):
+the scheduler's walk and bound, shared attempts, jobs, demand and expiry, and cancellation.
+The cache directory's local lock is in [docs/developer/storage.md](../../docs/developer/storage.md#pruning-and-local-locking),
+trace recording and transport are in [docs/developer/observability.md](../../docs/developer/observability.md#build-traces),
+and leases and fencing on workers are in [docs/developer/remote-execution.md](../../docs/developer/remote-execution.md).
 This file says where the contracts live and which tests hold them.
 
 | Subject | Owners | Tests |

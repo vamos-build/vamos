@@ -1,6 +1,6 @@
 # Only install releases at least two weeks old, and pin exact versions.
 minimumReleaseAge: 20160
-savePrefix: ''
+savePrefix: ""
 # Wrangler runs the site locally in workerd.
 onlyBuiltDependencies:
   - esbuild

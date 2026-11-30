@@ -1,5 +1,6 @@
 # Checks every pull request and every push to main with scripts/check's default tier:
-# build, golangci-lint, markdownlint-cli2, buildifier, govulncheck and the short tests, which skip image builds.
+# build, golangci-lint, markdownlint-cli2, the docs site's checks and build, buildifier, govulncheck
+# and the short tests, which skip image builds.
 # It runs in Fedora, as the devcontainer does, with the devcontainer's versions of the tools it needs,
 # and Helm, without which the chart's scenarios skip; change them here when .devcontainer/Dockerfile changes them.
 # The full tier, which builds images with buildah, needs root, a privileged container and a volume for
@@ -32,6 +33,7 @@ env:
     ~/go/pkg/mod
     ~/.cache/go-build
     ~/.cache/golangci-lint
+    ~/.local/share/pnpm/store
 
 jobs:
   check:
@@ -45,7 +47,8 @@ jobs:
     steps:
       # Fedora's Go, with the gpgme and btrfs headers that buildah's cgo needs under the default build tags,
       # containers-common for the image policy that the push and publish tests read,
-      # and helm for the chart's scenarios.
+      # helm for the chart's scenarios, and Node.js and pnpm for the docs site;
+      # pnpm switches itself to the version that docs/site/package.json pins.
       # gcc, binutils, glibc-devel and kernel-headers come with Go and the headers, but are named,
       # since the cache key below requires them.
       - run: |
@@ -62,6 +65,7 @@ jobs:
             helm \
             kernel-headers \
             nodejs26-npm \
+            pnpm \
             tar \
             && dnf clean all
 
@@ -85,7 +89,8 @@ jobs:
           hash=$(printf '%s\n' "$packages" | sha256sum | cut -c1-16)
           echo "key=$version-$hash" >> "$GITHUB_OUTPUT"
 
-      # Go's module and build caches, and golangci-lint's, keyed by the toolchain, go.sum and the commit.
+      # Go's module and build caches, golangci-lint's and pnpm's store, keyed by the toolchain, go.sum and the commit.
+      # The store holds each package by its content, so one restored from an older lockfile is still correct.
       # A cache is never overwritten, so each push to main saves its own, below, and every run restores the latest
       # that matches. Pull requests only restore, so that their copies don't push main's out of the cache's quota.
       - id: cache

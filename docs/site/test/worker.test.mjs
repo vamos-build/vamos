@@ -2,25 +2,42 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker, { prefersMarkdown } from "../worker.mjs";
 
-/** Returns an ASSETS binding serving `files` by path, answering 304 when If-None-Match carries the file's ETag. */
+/**
+ * Returns an ASSETS binding serving `files` by path, answering 304 when If-None-Match carries the file's ETag.
+ * @param {Record<string, string>} files
+ */
 function assets(files) {
+  /** @type {string[]} */
   const requests = [];
   return {
     requests,
+    /** @param {Request} request */
     async fetch(request) {
       const { pathname } = new URL(request.url);
       requests.push(pathname);
       const body = files[pathname];
       if (body === undefined) return new Response("not found page", { status: 404 });
       const etag = `"${pathname}"`;
-      if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+      if (request.headers.get("If-None-Match") === etag)
+        return new Response(null, { status: 304, headers: { ETag: etag } });
       return new Response(body, { headers: { ETag: etag } });
     },
   };
 }
 
-const files = { "/guide/": "<html>", "/guide.md": "# Guide", "/": "<html>", "/index.md": "# Home", "/html-only/": "<html>" };
+const files = {
+  "/guide/": "<html>",
+  "/guide.md": "# Guide",
+  "/": "<html>",
+  "/index.md": "# Home",
+  "/html-only/": "<html>",
+};
 
+/**
+ * @param {string} path
+ * @param {HeadersInit} [headers]
+ * @param {RequestInit} [init]
+ */
 async function get(path, headers, init = {}) {
   const env = { ASSETS: assets(files) };
   const response = await worker.fetch(new Request(`https://example.com${path}`, { headers, ...init }), env);
@@ -30,7 +47,7 @@ async function get(path, headers, init = {}) {
 test("an agent asking for Markdown gets the page's Markdown", async () => {
   const { response, text } = await get("/guide/", { Accept: "text/markdown" });
   assert.equal(text, "# Guide");
-  assert.match(response.headers.get("Vary"), /Accept/);
+  assert.match(response.headers.get("Vary") ?? "", /Accept/);
 });
 
 test("the root page's Markdown is index.md", async () => {
@@ -40,7 +57,7 @@ test("the root page's Markdown is index.md", async () => {
 test("a browser gets the HTML", async () => {
   const { response, text } = await get("/guide/", { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" });
   assert.equal(text, "<html>");
-  assert.match(response.headers.get("Vary"), /Accept/);
+  assert.match(response.headers.get("Vary") ?? "", /Accept/);
 });
 
 test("a Markdown revalidation answers 304 rather than fetching the HTML", async () => {

@@ -166,50 +166,60 @@ h6,
   restyled here from the tokens instead; they then follow the theme toggle without re-rendering.
   Mermaid scopes its own rules to the diagram's id, which outranks any class selector, hence !important.
 */
-pre.mermaid svg :is(.node rect, .node circle, .node ellipse, .node polygon, .node path) {
+.mermaid svg :is(.node rect, .node circle, .node ellipse, .node polygon, .node path) {
   fill: var(--sl-color-gray-6) !important;
   stroke: var(--sl-color-gray-4) !important;
 }
 
 /* Mermaid's dark theme glows its shapes; flat shapes match the light theme and the page. */
-pre.mermaid svg :is(.node, .node *, .cluster, .cluster *) {
+.mermaid svg :is(.node, .node *, .cluster, .cluster *) {
   filter: none !important;
 }
 
 /* An italic label's last letter leans past the width Mermaid measured; let it show rather than clip. */
-pre.mermaid foreignObject {
+.mermaid foreignObject {
   overflow: visible;
 }
 
-pre.mermaid svg .cluster rect {
+.mermaid svg .cluster rect {
   fill: transparent !important;
   stroke: var(--sl-color-gray-5) !important;
   stroke-dasharray: 4 4;
   rx: var(--vamos-radius);
 }
 
-pre.mermaid svg :is(.flowchart-link, .edgePaths .path) {
+.mermaid svg :is(.flowchart-link, .edgePaths .path) {
   stroke: var(--sl-color-gray-3) !important;
 }
 
-pre.mermaid svg :is(.marker, .arrowMarkerPath, .arrowheadPath) {
+.mermaid svg :is(.marker, .arrowMarkerPath, .arrowheadPath) {
   fill: var(--sl-color-gray-3) !important;
   stroke: var(--sl-color-gray-3) !important;
 }
 
-pre.mermaid svg :is(.nodeLabel, .label, .label span, .edgeLabel) {
+.mermaid svg :is(.nodeLabel, .label, .label span, .edgeLabel) {
   color: var(--sl-color-white) !important;
   fill: var(--sl-color-white) !important;
 }
 
-pre.mermaid svg .cluster-label :is(span, text) {
+.mermaid svg .cluster-label :is(span, text) {
   color: var(--sl-color-gray-3) !important;
   fill: var(--sl-color-gray-3) !important;
   font-weight: 600;
 }
 
+/* A sequence diagram's notes, which the stock dark theme draws with too little contrast for their text. */
+.mermaid svg .note {
+  fill: var(--sl-color-gray-6) !important;
+  stroke: var(--sl-color-gray-5) !important;
+}
+
+.mermaid svg :is(.noteText, .noteText > tspan) {
+  fill: var(--sl-color-white) !important;
+}
+
 /* The italic line names a target's kind; keep it quieter than what the target holds. */
-pre.mermaid svg .nodeLabel i {
+.mermaid svg .nodeLabel i {
   color: var(--sl-color-gray-3);
 }
 
@@ -218,14 +228,123 @@ pre.mermaid svg .nodeLabel i {
   Mermaid sizes each label's box as if those margins, and the divider line, took no room, so either clips the
   label's last line. The line keeps zero net height; the labels' line spacing gives it room.
 */
-pre.mermaid foreignObject :is(div, span, p, i, b) {
+.mermaid foreignObject :is(div, span, p, i, b) {
   margin: 0 !important;
 }
 
-pre.mermaid foreignObject hr {
+.mermaid foreignObject hr {
   margin: 0 0 -1px !important;
   border: 0;
   border-top: 1px solid var(--sl-color-gray-5);
+}
+
+/* A page diagram and the button that opens it in the zoom dialog, which src/diagram-zoom.ts adds. */
+.sl-markdown-content .vamos-diagram {
+  position: relative;
+}
+
+.sl-markdown-content .vamos-diagram > pre.mermaid {
+  margin: 0;
+}
+
+.sl-markdown-content .vamos-diagram > pre.mermaid[data-processed] {
+  cursor: zoom-in;
+}
+
+.vamos-diagram-expand,
+.vamos-diagram-toolbar button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: var(--vamos-radius-sm);
+  background: var(--sl-color-black);
+  color: var(--sl-color-gray-2);
+  cursor: pointer;
+}
+
+.vamos-diagram-expand:hover,
+.vamos-diagram-toolbar button:hover {
+  border-color: var(--sl-color-gray-4);
+  color: var(--sl-color-white);
+}
+
+.sl-markdown-content .vamos-diagram-expand {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+/* Until astro-mermaid renders the diagram there is nothing to expand. */
+.vamos-diagram:has(> pre.mermaid:not([data-processed])) .vamos-diagram-expand {
+  display: none;
+}
+
+/* The button would cover part of the diagram, so it shows only on hover or focus, or always on a touch screen. */
+.vamos-diagram:hover .vamos-diagram-expand,
+.vamos-diagram-expand:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .sl-markdown-content .vamos-diagram-expand {
+    opacity: 0.8;
+  }
+}
+
+.vamos-diagram-dialog {
+  width: calc(100vw - 2rem);
+  height: calc(100dvh - 2rem);
+  max-width: none;
+  max-height: none;
+  /* Starlight's reset zeroes every margin, which would leave the dialog in the corner rather than centered. */
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: var(--vamos-radius-lg);
+  background: var(--sl-color-black);
+  color: var(--sl-color-white);
+}
+
+.vamos-diagram-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+.vamos-diagram-toolbar {
+  position: absolute;
+  z-index: 1;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: flex;
+  gap: 0.25rem;
+}
+
+.vamos-diagram-viewport {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.vamos-diagram-viewport.vamos-diagram-dragging {
+  cursor: grabbing;
+}
+
+.vamos-diagram-canvas {
+  width: max-content;
+  transform-origin: 0 0;
+}
+
+.vamos-diagram-canvas svg {
+  display: block;
 }
 
 /*

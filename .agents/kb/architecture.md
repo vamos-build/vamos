@@ -1,11 +1,11 @@
 # Architecture and phase boundaries
 
 The design is explained, with diagrams, across three design documents:
-[docs/design/architecture.md](../../docs/design/architecture.md)
-for the load/run/finish phases and execution topologies,
-[docs/design/execution-protocol.md](../../docs/design/execution-protocol.md)
-for the client/executor boundary and jobs,
-and [docs/design/package-layering.md](../../docs/design/package-layering.md)
+[docs/developer/architecture.md](../../docs/developer/architecture.md)
+for the load/run/finish phases, target kinds and client/executor boundary,
+[docs/developer/execution-protocol.md](../../docs/developer/execution-protocol.md)
+for the `api.Executor` contract and jobs,
+and [docs/developer/package-layering.md](../../docs/developer/package-layering.md)
 for package dependencies and new steps.
 This file says what to check when changing them.
 
@@ -33,5 +33,5 @@ the keyed form in [sched](../../internal/sched/doc.go), and execution in [run](.
 Raise `graph.Version` when graph meaning changes and `sched.ActionVersion` when what a key covers,
 or how a target is built, changes; they are separate compatibility boundaries.
 
-When a change alters a design decision, update the page in [docs/design](../../docs/design/README.md) that explains
+When a change alters a design decision, update the page in [docs/developer](../../docs/developer/README.md) that explains
 it, its diagrams included, in the same change.

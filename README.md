@@ -21,7 +21,7 @@ The [user guide](https://vamos.build/) links to the CLI, BUILD language, configu
 ## Development
 
 Use the repository's [devcontainer](.devcontainer/devcontainer.json) for build dependencies and container privileges.
-See the [design documents](docs/design/README.md) for how Vamos is built and why,
+See the [design documents](docs/developer/README.md) for how Vamos is built and why,
 and the [contributor index](AGENTS.md) for development and validation instructions.
 
 Build the CLI image from the repository root:

@@ -1,7 +1,8 @@
 # Remote execution environment
 
-The design is explained, with diagrams, in [docs/design/remote-execution.md](../../docs/design/remote-execution.md):
-the coordinator, workers and registries, the worker API, leases and fencing, restarts, and the Kubernetes chart.
+The design is explained, with diagrams, in [docs/developer/remote-execution.md](../../docs/developer/remote-execution.md):
+the coordinator, workers and registries, remote differences from local execution, generation-fenced pruning,
+the worker API, leases and fencing, worker tool caches and cache epochs, restarts, and the Kubernetes chart.
 This file says how to run the environment for development and testing.
 
 [remote/compose.yaml](../../remote/compose.yaml) runs that environment with Docker Compose in the devcontainer,
@@ -100,7 +101,7 @@ since `kubectl exec` enters the container's other namespaces but not that one.
 ## Releases
 
 The release pipeline, its decisions and `install.sh`'s behavior are explained in
-[docs/design/releases.md](../../docs/design/releases.md).
+[docs/developer/releases.md](../../docs/developer/releases.md).
 Start a release from the Actions tab, or with `gh workflow run release.yml --ref <branch> -f tag=<version>`;
 the version is required, such as `0.1.0` or `0.2.0-rc.1`, and one already tagged is refused.
 After a release that is not a prerelease, update the version the [install pages](../../docs/user/install/README.md) pin:

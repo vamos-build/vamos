@@ -18,6 +18,7 @@
         "charliermarsh.ruff",
         "davidanson.vscode-markdownlint",
         "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
         "golang.go",
         "google.google-antigravity",
         "ms-azuretools.vscode-docker",

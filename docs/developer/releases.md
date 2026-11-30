@@ -1,9 +1,11 @@
-# Releases
+---
+title: "Releases"
+description: "How Vamos is built, tested, packaged and distributed, and the design of the installation script."
+---
 
-This document describes how Vamos is built, tested, packaged, and distributed: the multi-architecture release pipeline,
-binary portability and glibc requirements, packaging decisions, and the installation script design.
-Operational instructions for triggering a release are in the
-[contributor guide](../../.agents/kb/remote-environment.md#releases).
+This document describes how Vamos is built, tested, packaged, and distributed:
+the multi-architecture release pipeline, binary portability and glibc requirements, packaging decisions,
+and the installation script design.
 
 A release publishes the multi-architecture container image `ghcr.io/vamos-build/vamos`
 as an OCI index supporting `linux/amd64` and `linux/arm64`,
@@ -69,8 +71,7 @@ The build configuration balances runtime portability against minimal dependencie
 | Dynamic binary linked to glibc | Fully static binary with `CGO_ENABLED=0` | When cgo is disabled, buildah's chroot isolation routines fail to execute target `run` steps. |
 | Smoke test on native runners | Smoke test under QEMU emulation | buildah cannot re-execute itself under foreign architecture emulation. |
 
-CI verifies that the binary requires no glibc symbols newer than 2.34;
-`install.sh` requires host glibc 2.34 or later.
+CI verifies that the binary requires no glibc symbols newer than 2.34; `install.sh` requires host glibc 2.34 or later.
 Each runner job scans the compiled binary against this glibc ceiling;
 introducing a newer symbol dependency immediately halts the release.
 Because developer container builds and unit tests retain `gpgme` and `btrfs` dependencies,
@@ -113,12 +114,11 @@ The installer script incorporates specific reliability safeguards:
 - **No package manager modification**: The script does not invoke `apt-get` or `dnf` automatically,
   allowing Dockerfiles to control package manager layers explicitly.
   If required runtime dependencies (`ca-certificates`, `containers-common`, or `netavark`) are missing,
-  the script prints the required package installation command and exits with an error
-  unless passed `--allow-missing`.
+  the script prints the required package installation command and exits with an error unless passed `--allow-missing`.
 - **Preflight HTTPS validation**: The script verifies that local CA trust certificates exist
   before attempting to download assets.
-  This diagnostic prevents confusing failures on minimal base images where `curl` was installed
-  without `ca-certificates`.
+  This diagnostic prevents confusing failures
+  on minimal base images where `curl` was installed without `ca-certificates`.
 - **Single-command execution**: In container Dockerfiles, the script is downloaded, executed, and unlinked
   within a single `RUN` layer, preventing residual script files from lingering in container layers.
 - **Testing hooks**: Setting `VAMOS_RELEASE_URL` overrides the asset download location,
