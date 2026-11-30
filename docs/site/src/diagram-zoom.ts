@@ -38,9 +38,10 @@ for (const pre of document.querySelectorAll<HTMLPreElement>(".sl-markdown-conten
   wrapper.append(pre, button);
 }
 
+// The design system's control icon: 16px, with round caps and a stroke that renders 1.5px wide.
 function icon(path: string): string {
-  return `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
-    stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+  return `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
+    stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
 }
 
 function open(pre: HTMLPreElement) {
