@@ -6,12 +6,12 @@
       "digest": "sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
     },
     "docker.io/library/node:26-alpine": {
-      "tag": "26.13.1-alpine",
-      "digest": "sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5"
+      "tag": "26.14.0-alpine",
+      "digest": "sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb"
     },
     "docker.io/library/python:3.15": {
       "tag": "3.15.2",
-      "digest": "sha256:e4bc83a3314d078d651f06c8440e9a03ba892ee2f6577437f174abd8731fb343"
+      "digest": "sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d"
     }
   }
 }
