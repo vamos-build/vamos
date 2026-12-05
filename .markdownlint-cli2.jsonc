@@ -10,6 +10,8 @@
     },
     // Tables are written `| cell |` without padding, so one changed cell doesn't realign the whole table in diffs.
     "MD060": { "style": "compact" },
+    // Documents repeat a subsection heading under different parents, such as each phase's questions.
+    "MD024": { "siblings_only": true },
     // CLAUDE.md opens with an @-import, and skills open with front matter that has no title.
     "MD041": false
   },
