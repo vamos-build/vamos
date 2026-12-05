@@ -172,7 +172,7 @@ layer(
         run([
             "go",
             "install",
-            "golang.org/x/vuln/cmd/govulncheck@v1.9.0",
+            "golang.org/x/vuln/cmd/govulncheck@v1.10.0",
         ]),
         run([
             "sh",
@@ -261,7 +261,7 @@ layer(
             "--min-release-age=14",
             "--no-fund",
             "--no-audit",
-            "markdownlint-cli2@0.24.1",
+            "markdownlint-cli2@0.24.2",
         ]),
         run([
             "npm",
